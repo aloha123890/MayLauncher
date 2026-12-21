@@ -5,6 +5,7 @@ import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.hardware.input.InputManager
@@ -19,65 +20,74 @@ import android.view.InputEvent
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 
 /**
- * Hosts real Android apps inside a SurfaceView via VirtualDisplay (System UID).
- * Compatible with Android 9 (head units) through Android 16 (desktop/emulator).
+ * Multi-PiP VirtualDisplay host backed by TextureView so up to 3 apps run simultaneously,
+ * overlays (App Drawer / Settings Dialog) draw cleanly on top, and touch coordinates map 1:1 per slot.
  */
 class EmbeddedAppHost(
     private val context: Context,
-    private val surfaceView: SurfaceView,
+    private val slotIndex: Int,
+    private val textureView: TextureView,
     private val onStatusChanged: (String) -> Unit
 ) {
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var virtualDisplay: VirtualDisplay? = null
+    private var outputSurface: Surface? = null
     private var currentPackage: String? = null
     private var currentDpi: Int = 240
-    private var surfaceReady = false
     private var lastWidth = 0
     private var lastHeight = 0
-    private var lastDpi = 0
 
     val isSystemCapable: Boolean
         get() = Process.myUid() == Process.SYSTEM_UID
 
     init {
-        surfaceView.isFocusable = true
-        surfaceView.isFocusableInTouchMode = true
+        textureView.isFocusable = true
+        textureView.isFocusableInTouchMode = true
 
-        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                surfaceReady = true
-            }
-
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                 if (width <= 0 || height <= 0) return
-                surfaceReady = true
-                val needsRecreate = virtualDisplay == null ||
-                    width != lastWidth ||
-                    height != lastHeight ||
-                    currentDpi != lastDpi
-
-                if (needsRecreate) {
-                    recreateVirtualDisplay(width, height)
-                }
+                ensureVirtualDisplay(st, width, height)
                 currentPackage?.let { pkg ->
                     scheduleLaunchIntoVirtualDisplay(pkg, 180L)
                 }
             }
 
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                surfaceReady = false
-                releaseVirtualDisplay()
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                if (width <= 0 || height <= 0) return
+                st.setDefaultBufferSize(width, height)
+                val vd = virtualDisplay
+                if (vd != null) {
+                    runCatching {
+                        vd.resize(width, height, currentDpi)
+                        lastWidth = width
+                        lastHeight = height
+                    }.onFailure {
+                        ensureVirtualDisplay(st, width, height)
+                        currentPackage?.let { pkg -> scheduleLaunchIntoVirtualDisplay(pkg, 160L) }
+                    }
+                } else if (currentPackage != null) {
+                    ensureVirtualDisplay(st, width, height)
+                    currentPackage?.let { pkg -> scheduleLaunchIntoVirtualDisplay(pkg, 160L) }
+                }
             }
-        })
 
-        surfaceView.setOnTouchListener { _, event ->
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                releaseVirtualDisplay()
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+        }
+
+        textureView.setOnTouchListener { _, event ->
             val vd = virtualDisplay ?: return@setOnTouchListener false
             if (!isSystemCapable) return@setOnTouchListener false
             forwardTouchEvent(event, vd.display.displayId)
@@ -85,17 +95,22 @@ class EmbeddedAppHost(
         }
     }
 
-    fun embedPackage(packageName: String, dpi: Int): Boolean {
+    fun embedPackage(packageName: String, dpi: Int, delayMs: Long = 140L): Boolean {
         currentPackage = packageName
         currentDpi = dpi
 
         if (isSystemCapable) {
-            surfaceView.visibility = View.VISIBLE
-            if (surfaceReady && surfaceView.width > 0 && surfaceView.height > 0) {
-                if (virtualDisplay == null || currentDpi != lastDpi) {
-                    recreateVirtualDisplay(surfaceView.width, surfaceView.height)
+            textureView.visibility = View.VISIBLE
+            val st = textureView.surfaceTexture
+            if (textureView.isAvailable && st != null && textureView.width > 0 && textureView.height > 0) {
+                if (virtualDisplay == null) {
+                    ensureVirtualDisplay(st, textureView.width, textureView.height)
+                } else {
+                    runCatching {
+                        virtualDisplay?.resize(textureView.width, textureView.height, currentDpi)
+                    }
                 }
-                scheduleLaunchIntoVirtualDisplay(packageName, 120L)
+                scheduleLaunchIntoVirtualDisplay(packageName, delayMs)
             }
             return true
         }
@@ -103,11 +118,26 @@ class EmbeddedAppHost(
         return launchFallback(packageName)
     }
 
+    fun clearSlot() {
+        currentPackage = null
+        mainHandler.removeCallbacksAndMessages(null)
+        releaseVirtualDisplay()
+        textureView.visibility = View.GONE
+    }
+
     fun updateDpi(newDpi: Int) {
         currentDpi = newDpi
-        if (isSystemCapable && surfaceReady && surfaceView.width > 0 && surfaceView.height > 0) {
-            recreateVirtualDisplay(surfaceView.width, surfaceView.height)
-            currentPackage?.let { scheduleLaunchIntoVirtualDisplay(it, 180L) }
+        val vd = virtualDisplay
+        if (isSystemCapable && vd != null && lastWidth > 0 && lastHeight > 0) {
+            runCatching {
+                vd.resize(lastWidth, lastHeight, currentDpi)
+            }.onFailure {
+                val st = textureView.surfaceTexture
+                if (st != null && textureView.width > 0 && textureView.height > 0) {
+                    ensureVirtualDisplay(st, textureView.width, textureView.height)
+                    currentPackage?.let { scheduleLaunchIntoVirtualDisplay(it, 180L) }
+                }
+            }
         }
     }
 
@@ -146,12 +176,14 @@ class EmbeddedAppHost(
         }, delayMs)
     }
 
-    private fun recreateVirtualDisplay(width: Int, height: Int) {
+    private fun ensureVirtualDisplay(st: SurfaceTexture, width: Int, height: Int) {
         releaseVirtualDisplay()
-        val surface = surfaceView.holder.surface
-        if (width <= 0 || height <= 0 || surface == null || !surface.isValid) return
+        if (width <= 0 || height <= 0) return
 
-        // Base flags valid from Android 9+ (NO PRESENTATION flag so normal Activities render cleanly)
+        st.setDefaultBufferSize(width, height)
+        val surface = Surface(st)
+        outputSurface = surface
+
         val baseFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             FLAG_SUPPORTS_TOUCH or
@@ -165,32 +197,32 @@ class EmbeddedAppHost(
             enhancedFlags = enhancedFlags or FLAG_OWN_DISPLAY_GROUP
         }
 
+        val vdName = "MayLauncherPiP_$slotIndex"
         virtualDisplay = try {
             displayManager.createVirtualDisplay(
-                "MayLauncherPiP", width, height, currentDpi, surface, enhancedFlags
+                vdName, width, height, currentDpi, surface, enhancedFlags
             )
         } catch (e: SecurityException) {
-            Log.w(TAG, "Enhanced VirtualDisplay flags rejected, retrying with baseFlags: ${e.message}")
+            Log.w(TAG, "Slot $slotIndex enhanced flags rejected, retrying baseFlags: ${e.message}")
             try {
                 displayManager.createVirtualDisplay(
-                    "MayLauncherPiP", width, height, currentDpi, surface, baseFlags
+                    vdName, width, height, currentDpi, surface, baseFlags
                 )
             } catch (e2: Exception) {
-                Log.e(TAG, "createVirtualDisplay failed completely", e2)
-                onStatusChanged("Lỗi tạo VirtualDisplay: ${e2.message}")
+                Log.e(TAG, "Slot $slotIndex createVirtualDisplay failed", e2)
+                onStatusChanged("PiP $slotIndex lỗi tạo màn ảo: ${e2.message}")
                 null
             }
         } catch (e: Exception) {
-            Log.e(TAG, "createVirtualDisplay failed", e)
-            onStatusChanged("Lỗi tạo VirtualDisplay: ${e.message}")
+            Log.e(TAG, "Slot $slotIndex createVirtualDisplay failed", e)
+            onStatusChanged("PiP $slotIndex lỗi: ${e.message}")
             null
         }
 
         if (virtualDisplay != null) {
             lastWidth = width
             lastHeight = height
-            lastDpi = currentDpi
-            onStatusChanged("VD #${virtualDisplay?.display?.displayId} (${width}x${height} @ ${currentDpi}dpi)")
+            onStatusChanged("PiP $slotIndex • VD #${virtualDisplay?.display?.displayId} (${width}x${height})")
         }
     }
 
@@ -200,9 +232,14 @@ class EmbeddedAppHost(
         } catch (_: Exception) {
         } finally {
             virtualDisplay = null
+        }
+        try {
+            outputSurface?.release()
+        } catch (_: Exception) {
+        } finally {
+            outputSurface = null
             lastWidth = 0
             lastHeight = 0
-            lastDpi = 0
         }
     }
 
@@ -218,20 +255,18 @@ class EmbeddedAppHost(
         return try {
             val options = ActivityOptions.makeBasic()
             options.launchDisplayId = vd.display.displayId
-            // Force WINDOWING_MODE_FULLSCREEN (1) inside VirtualDisplay so desktop-mode ROMs don't float it
             runCatching {
                 val method = ActivityOptions::class.java.getMethod(
                     "setLaunchWindowingMode",
                     Int::class.javaPrimitiveType
                 )
-                method.invoke(options, 1)
+                method.invoke(options, 1) // WINDOWING_MODE_FULLSCREEN inside VirtualDisplay
             }
             context.startActivity(launchIntent, options.toBundle())
-            onStatusChanged("Đang nhúng trong VD #${vd.display.displayId}")
             true
         } catch (e: Exception) {
-            Log.e(TAG, "launchIntoVirtualDisplay failed for $packageName", e)
-            onStatusChanged("Không nhúng được PiP: ${e.message}")
+            Log.e(TAG, "Slot $slotIndex launch failed for $packageName", e)
+            onStatusChanged("PiP $slotIndex không nhúng được: ${e.message}")
             false
         }
     }
@@ -241,18 +276,18 @@ class EmbeddedAppHost(
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             val loc = IntArray(2)
-            surfaceView.getLocationOnScreen(loc)
+            textureView.getLocationOnScreen(loc)
             val bounds = Rect(
                 loc[0], loc[1],
-                loc[0] + surfaceView.width.coerceAtLeast(800),
-                loc[1] + surfaceView.height.coerceAtLeast(600)
+                loc[0] + textureView.width.coerceAtLeast(600),
+                loc[1] + textureView.height.coerceAtLeast(450)
             )
             val options = ActivityOptions.makeBasic()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 options.launchBounds = bounds
             }
             context.startActivity(launchIntent, options.toBundle())
-            onStatusChanged("Đang mở chế độ Standard (không phải System UID)")
+            onStatusChanged("Đang chạy chế độ Standard (không phải System UID)")
             true
         } catch (_: Exception) {
             context.startActivity(launchIntent)
@@ -260,11 +295,39 @@ class EmbeddedAppHost(
         }
     }
 
-    @SuppressLint("PrivateApi")
+    /**
+     * Rebuilds MotionEvent in local [0..width, 0..height] coordinates so touches & pinch-zoom
+     * land accurately inside PiP 1, PiP 2, and PiP 3 regardless of screen position.
+     */
     private fun forwardTouchEvent(event: MotionEvent, displayId: Int) {
-        val copy = MotionEvent.obtain(event)
+        val count = event.pointerCount.coerceAtLeast(1)
+        val props = Array(count) { i ->
+            MotionEvent.PointerProperties().also { event.getPointerProperties(i, it) }
+        }
+        val coords = Array(count) { i ->
+            MotionEvent.PointerCoords().also {
+                event.getPointerCoords(i, it)
+                it.x = event.getX(i)
+                it.y = event.getY(i)
+            }
+        }
+        val copy = MotionEvent.obtain(
+            event.downTime,
+            event.eventTime,
+            event.action,
+            count,
+            props,
+            coords,
+            event.metaState,
+            event.buttonState,
+            event.xPrecision,
+            event.yPrecision,
+            event.deviceId,
+            event.edgeFlags,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            event.flags
+        )
         try {
-            copy.source = InputDevice.SOURCE_TOUCHSCREEN
             injectEventToDisplay(copy, displayId)
         } finally {
             copy.recycle()

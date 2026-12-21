@@ -11,10 +11,9 @@ android {
         applicationId = "vn.maylauncher.car"
         minSdk = 28
         targetSdk = 29
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
-        // OTA & License endpoints (Phase 1 defaults; replace with your Cloudflare Worker domain)
         buildConfigField("String", "OTA_MANIFEST_URL", "\"https://ota.maylauncher.vn/api/v1/ota/check\"")
         buildConfigField("String", "LICENSE_API_URL", "\"https://ota.maylauncher.vn/api/v1/license/verify\"")
         buildConfigField("String", "DEFAULT_OTA_CHANNEL", "\"beta\"")
@@ -46,8 +45,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Uses debug keystore by default if no release signing is configured locally.
-            // GitHub Actions re-signs system flavor with AOSP platform key automatically.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
