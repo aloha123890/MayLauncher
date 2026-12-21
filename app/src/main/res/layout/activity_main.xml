@@ -93,7 +93,6 @@
             android:contentDescription="Ứng dụng"
             android:src="@drawable/ic_apps" />
 
-        <!-- Dedicated Multi-PiP Settings Button -->
         <ImageButton
             android:id="@+id/btnDockPipConfig"
             android:layout_width="58dp"
@@ -116,60 +115,43 @@
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
-    <!-- 2. DYNAMIC MULTI-PIP + WIDGET WORKSPACE -->
-    <LinearLayout
+    <!-- 2. DYNAMIC WORKSPACE (FrameLayout keeps TextureViews attached when swapping/resizing!) -->
+    <FrameLayout
         android:id="@+id/workspaceContainer"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="12dp"
-        android:orientation="horizontal"
+        android:layout_marginStart="10dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/leftDock"
         app:layout_constraintTop_toTopOf="parent">
 
-        <!-- PiP Slot 1 (Primary) -->
+        <!-- PiP Slots 1, 2, 3 -->
         <include
             android:id="@+id/pipSlot1"
             layout="@layout/view_pip_slot"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <include
+            android:id="@+id/pipSlot2"
+            layout="@layout/view_pip_slot"
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_weight="62" />
+            android:visibility="gone" />
 
-        <!-- Secondary PiP Container (holds PiP 2 & PiP 3; switches HORIZONTAL/VERTICAL dynamically) -->
-        <LinearLayout
-            android:id="@+id/secondaryPipGroup"
-            android:layout_width="0dp"
+        <include
+            android:id="@+id/pipSlot3"
+            layout="@layout/view_pip_slot"
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_marginStart="12dp"
-            android:layout_weight="38"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <include
-                android:id="@+id/pipSlot2"
-                layout="@layout/view_pip_slot"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-
-            <include
-                android:id="@+id/pipSlot3"
-                layout="@layout/view_pip_slot"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginTop="12dp"
-                android:layout_weight="1"
-                android:visibility="gone" />
-        </LinearLayout>
+            android:visibility="gone" />
 
         <!-- Right Widget Column (Clock + GPS + Media) -->
         <LinearLayout
             android:id="@+id/rightColumn"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_marginStart="12dp"
-            android:layout_weight="38"
             android:orientation="vertical">
 
             <!-- TOP CARD: GPS SPEED + CLOCK + LUNAR DATE -->
@@ -381,16 +363,84 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
-    </LinearLayout>
+
+        <!-- INTERACTIVE MAIN DIVIDER (Vertical: Drag to Resize, Tap to Swap!) -->
+        <FrameLayout
+            android:id="@+id/dividerMain"
+            android:layout_width="24dp"
+            android:layout_height="match_parent"
+            android:elevation="8dp">
+
+            <View
+                android:id="@+id/dividerMainPill"
+                android:layout_width="5dp"
+                android:layout_height="96dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_divider_pill" />
+
+            <ImageView
+                android:id="@+id/ivDividerMainSwap"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_swap_badge"
+                android:contentDescription="Đổi chỗ"
+                android:padding="3dp"
+                android:src="@drawable/ic_swap_horiz" />
+        </FrameLayout>
+
+        <!-- INTERACTIVE SUB DIVIDER (Vertical for 3-col / 2PiP+Widget, Horizontal for 3-PiP Stacked) -->
+        <FrameLayout
+            android:id="@+id/dividerSub"
+            android:layout_width="24dp"
+            android:layout_height="match_parent"
+            android:elevation="8dp"
+            android:visibility="gone">
+
+            <View
+                android:id="@+id/dividerSubPill"
+                android:layout_width="5dp"
+                android:layout_height="84dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_divider_pill" />
+
+            <ImageView
+                android:id="@+id/ivDividerSubSwap"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_swap_badge"
+                android:contentDescription="Đổi chỗ phụ"
+                android:padding="3dp"
+                android:src="@drawable/ic_swap_horiz" />
+        </FrameLayout>
+
+        <!-- Live Resize / Swap HUD Pill -->
+        <TextView
+            android:id="@+id/tvResizeHud"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_dock_panel"
+            android:elevation="20dp"
+            android:paddingHorizontal="18dp"
+            android:paddingVertical="10dp"
+            android:text="55% / 45%"
+            android:textColor="@color/accent_cyan"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+    </FrameLayout>
 
     <!-- 3. OVERLAY: APP DRAWER -->
     <LinearLayout
         android:id="@+id/appDrawerOverlay"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="12dp"
+        android:layout_marginStart="10dp"
         android:background="@drawable/bg_glass_card"
-        android:elevation="16dp"
+        android:elevation="24dp"
         android:orientation="vertical"
         android:padding="20dp"
         android:visibility="gone"

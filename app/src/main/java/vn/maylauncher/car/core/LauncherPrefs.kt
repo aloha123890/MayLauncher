@@ -36,10 +36,37 @@ class LauncherPrefs(context: Context) {
         get() = PipLayoutMode.fromId(sp.getString(KEY_PIP_LAYOUT, PipLayoutMode.ONE_PIP_WIDGET.id))
         set(value) = sp.edit().putString(KEY_PIP_LAYOUT, value.id).apply()
 
-    /** Percentage (40..70) allocated to PiP 1 in 2-PiP Full and 3-PiP Stacked modes. */
+    /** Primary horizontal split percentage (25..75). */
     var pipMainRatio: Int
-        get() = sp.getInt(KEY_PIP_RATIO, 55).coerceIn(40, 70)
-        set(value) = sp.edit().putInt(KEY_PIP_RATIO, value.coerceIn(40, 70)).apply()
+        get() = sp.getInt(KEY_PIP_RATIO, 55).coerceIn(25, 75)
+        set(value) = sp.edit().putInt(KEY_PIP_RATIO, value.coerceIn(25, 75)).apply()
+
+    /** Secondary split percentage (25..75) for PiP 2/3 or PiP 2/Widget. */
+    var pipSubRatio: Int
+        get() = sp.getInt(KEY_PIP_SUB_RATIO, 50).coerceIn(25, 75)
+        set(value) = sp.edit().putInt(KEY_PIP_SUB_RATIO, value.coerceIn(25, 75)).apply()
+
+    /** Swaps Widget Column with its adjacent PiP side (left/right). */
+    var swapWidgetSide: Boolean
+        get() = sp.getBoolean(KEY_SWAP_WIDGET_SIDE, false)
+        set(value) = sp.edit().putBoolean(KEY_SWAP_WIDGET_SIDE, value).apply()
+
+    /** Persisted permutation of PiP slots [1, 2, 3]. */
+    var pipSlotOrder: List<Int>
+        get() {
+            val raw = sp.getString(KEY_SLOT_ORDER, "1,2,3") ?: "1,2,3"
+            val parsed = raw.split(",").mapNotNull { it.trim().toIntOrNull() }
+            return if (parsed.size == 3 && parsed.toSet() == setOf(1, 2, 3)) parsed else listOf(1, 2, 3)
+        }
+        set(value) {
+            if (value.size == 3 && value.toSet() == setOf(1, 2, 3)) {
+                sp.edit().putString(KEY_SLOT_ORDER, value.joinToString(",")).apply()
+            }
+        }
+
+    var lockPipOrientation: Boolean
+        get() = sp.getBoolean(KEY_LOCK_PIP_ORIENTATION, true)
+        set(value) = sp.edit().putBoolean(KEY_LOCK_PIP_ORIENTATION, value).apply()
 
     var autoRestorePip: Boolean
         get() = sp.getBoolean(KEY_AUTO_RESTORE_PIP, true)
@@ -75,6 +102,10 @@ class LauncherPrefs(context: Context) {
         private const val KEY_PIP_LEGACY_DPI = "pip_dpi"
         private const val KEY_PIP_LAYOUT = "pip_layout_mode"
         private const val KEY_PIP_RATIO = "pip_main_ratio"
+        private const val KEY_PIP_SUB_RATIO = "pip_sub_ratio"
+        private const val KEY_SWAP_WIDGET_SIDE = "pip_swap_widget_side"
+        private const val KEY_SLOT_ORDER = "pip_slot_order"
+        private const val KEY_LOCK_PIP_ORIENTATION = "pip_lock_orientation"
         private const val KEY_AUTO_RESTORE_PIP = "pip_auto_restore"
         private const val KEY_OTA_CHANNEL = "ota_channel"
     }

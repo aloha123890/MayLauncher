@@ -1,13 +1,16 @@
 package vn.maylauncher.car.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.View
-import android.widget.LinearLayout
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -37,6 +40,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -53,12 +58,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var otaManager: OtaManager
     private lateinit var appAdapter: AppDrawerAdapter
 
-    /** null = normal app launch; 1/2/3 = pick app directly for that PiP slot. */
     private var pickingPipSlot: Int? = null
     private var onPickedFromSettingsCallback: ((String) -> Unit)? = null
 
+    // Live workspace layout state
+    private var mainRatioFloat = 0.55f
+    private var subRatioFloat = 0.50f
+    private var slotOrder = mutableListOf(1, 2, 3)
+    private var swapWidgetSide = false
+    private var lastWorkspaceW = 0
+    private var lastWorkspaceH = 0
+
     private val dpiSteps = listOf(160, 200, 240, 280, 320)
     private val clockHandler = Handler(Looper.getMainLooper())
+    private val hudHideRunnable = Runnable { binding.tvResizeHud.visibility = View.GONE }
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateFormat = SimpleDateFormat("EEEE, dd/MM/yyyy", Locale("vi", "VN"))
 
@@ -75,14 +88,29 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         otaManager = OtaManager(this)
+        loadWorkspacePrefs()
         setupImmersiveMode()
         setupMultiPipSlots()
+        setupWorkspaceDividers()
         setupDock()
         setupMediaWidget()
         setupGpsTracker()
         setupAppDrawer()
         updateClockAndCalendar()
-        applyPipLayout(restoreApps = prefs.autoRestorePip)
+
+        binding.workspaceContainer.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0 && (w != lastWorkspaceW || h != lastWorkspaceH)) {
+                lastWorkspaceW = w
+                lastWorkspaceH = h
+                layoutWorkspace(syncVirtualDisplays = true)
+            }
+        }
+
+        binding.workspaceContainer.post {
+            applyPipLayout(restoreApps = prefs.autoRestorePip)
+        }
     }
 
     override fun onResume() {
@@ -104,7 +132,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        pipHosts.values.forEach { it.release() }
+        clockHandler.removeCallbacks(hudHideRunnable)
+        pipHosts.values.forEach { it.destroy() }
     }
 
     @Deprecated("Deprecated in Java")
@@ -114,6 +143,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         pipHosts[lastFocusedPipSlot]?.sendBackKey()
+    }
+
+    private fun loadWorkspacePrefs() {
+        mainRatioFloat = prefs.pipMainRatio / 100f
+        subRatioFloat = prefs.pipSubRatio / 100f
+        slotOrder = prefs.pipSlotOrder.toMutableList()
+        swapWidgetSide = prefs.swapWidgetSide
     }
 
     private fun setupImmersiveMode() {
@@ -145,6 +181,7 @@ class MainActivity : AppCompatActivity() {
             3 to R.color.accent_amber
         )
 
+        val lockOrient = prefs.lockPipOrientation
         for (slot in 1..3) {
             val slotBinding = pipSlotBindings[slot] ?: continue
             slotBinding.tvPipSlotBadge.text = "PiP $slot"
@@ -159,6 +196,7 @@ class MainActivity : AppCompatActivity() {
                     slotBinding.tvPipModeHint.text = status
                 }
             }
+            host.setOrientationLock(lockOrient)
             pipHosts[slot] = host
 
             slotBinding.tvPipAppName.setOnClickListener {
@@ -189,102 +227,363 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Dynamically rearranges PiP 1, PiP 2, PiP 3, and the Right Widget Column
-     * according to the user's selected PipLayoutMode and split ratio.
+     * Interactive middle divider bars:
+     * - Drag smoothly to resize panels (25% .. 75%)
+     * - Quick tap on divider / swap icon to swap the two adjacent PiP or Widget positions without restarting apps!
      */
-    private fun applyPipLayout(restoreApps: Boolean) {
-        val mode = prefs.pipLayoutMode
-        val mainRatio = prefs.pipMainRatio.toFloat()
-        val secondaryRatio = (100f - mainRatio).coerceAtLeast(30f)
-        val gapPx = dpToPx(12)
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupWorkspaceDividers() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
-        val slot1Root = binding.pipSlot1.root
-        val slot2Root = binding.pipSlot2.root
-        val slot3Root = binding.pipSlot3.root
-        val secGroup = binding.secondaryPipGroup
-        val rightCol = binding.rightColumn
+        // 1. Main Vertical Divider
+        var mainDownX = 0f
+        var mainStartRatio = 0.55f
+        var mainDragging = false
 
-        when (mode) {
-            PipLayoutMode.ONE_PIP_WIDGET -> {
-                slot1Root.visibility = View.VISIBLE
-                setHorizontalWeight(slot1Root, 62f, 0)
+        binding.dividerMain.setOnTouchListener { _, event ->
+            val mode = prefs.pipLayoutMode
+            val divPx = dpToPx(24)
+            val usableW = (binding.workspaceContainer.width - if (isThreeColumnMode(mode)) 2 * divPx else divPx)
+                .coerceAtLeast(1)
 
-                secGroup.visibility = View.GONE
-                slot2Root.visibility = View.GONE
-                slot3Root.visibility = View.GONE
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    mainDownX = event.rawX
+                    mainStartRatio = mainRatioFloat
+                    mainDragging = false
+                    binding.dividerMainPill.setBackgroundResource(R.drawable.bg_divider_pill_active)
+                    true
+                }
 
-                rightCol.visibility = View.VISIBLE
-                setHorizontalWeight(rightCol, 38f, gapPx)
-            }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - mainDownX
+                    if (!mainDragging && abs(dx) > touchSlop) {
+                        mainDragging = true
+                        setAllHostsDragging(true)
+                    }
+                    if (mainDragging) {
+                        val minR = if (isThreeColumnMode(mode)) 0.22f else 0.25f
+                        val maxR = if (isThreeColumnMode(mode)) 0.58f else 0.75f
+                        mainRatioFloat = (mainStartRatio + dx / usableW.toFloat()).coerceIn(minR, maxR)
+                        layoutWorkspace(syncVirtualDisplays = false)
+                        val p = (mainRatioFloat * 100f).roundToInt()
+                        showResizeHud("$p%  |  ${100 - p}%", autoHide = false)
+                    }
+                    true
+                }
 
-            PipLayoutMode.TWO_PIP_FULL -> {
-                slot1Root.visibility = View.VISIBLE
-                setHorizontalWeight(slot1Root, mainRatio, 0)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    binding.dividerMainPill.setBackgroundResource(R.drawable.bg_divider_pill)
+                    if (mainDragging) {
+                        mainDragging = false
+                        prefs.pipMainRatio = (mainRatioFloat * 100f).roundToInt()
+                        setAllHostsDragging(false)
+                        layoutWorkspace(syncVirtualDisplays = true)
+                        hideResizeHudDelayed(500L)
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        // Quick Tap -> Swap adjacent sides instantaneously!
+                        handleMainDividerSwap()
+                    }
+                    true
+                }
 
-                secGroup.visibility = View.VISIBLE
-                secGroup.orientation = LinearLayout.VERTICAL
-                setHorizontalWeight(secGroup, secondaryRatio, gapPx)
-
-                slot2Root.visibility = View.VISIBLE
-                setVerticalWeight(slot2Root, 1f, 0)
-                slot3Root.visibility = View.GONE
-
-                rightCol.visibility = View.GONE
-            }
-
-            PipLayoutMode.TWO_PIP_WIDGET -> {
-                slot1Root.visibility = View.VISIBLE
-                setHorizontalWeight(slot1Root, 36f, 0)
-
-                secGroup.visibility = View.VISIBLE
-                secGroup.orientation = LinearLayout.VERTICAL
-                setHorizontalWeight(secGroup, 35f, gapPx)
-
-                slot2Root.visibility = View.VISIBLE
-                setVerticalWeight(slot2Root, 1f, 0)
-                slot3Root.visibility = View.GONE
-
-                rightCol.visibility = View.VISIBLE
-                setHorizontalWeight(rightCol, 29f, gapPx)
-            }
-
-            PipLayoutMode.THREE_PIP_STACKED -> {
-                slot1Root.visibility = View.VISIBLE
-                setHorizontalWeight(slot1Root, mainRatio, 0)
-
-                secGroup.visibility = View.VISIBLE
-                secGroup.orientation = LinearLayout.VERTICAL
-                setHorizontalWeight(secGroup, secondaryRatio, gapPx)
-
-                slot2Root.visibility = View.VISIBLE
-                setVerticalWeight(slot2Root, 1f, 0)
-                slot3Root.visibility = View.VISIBLE
-                setVerticalWeight(slot3Root, 1f, gapPx)
-
-                rightCol.visibility = View.GONE
-            }
-
-            PipLayoutMode.THREE_PIP_COLUMNS -> {
-                slot1Root.visibility = View.VISIBLE
-                setHorizontalWeight(slot1Root, 33.4f, 0)
-
-                secGroup.visibility = View.VISIBLE
-                secGroup.orientation = LinearLayout.HORIZONTAL
-                setHorizontalWeight(secGroup, 66.6f, gapPx)
-
-                slot2Root.visibility = View.VISIBLE
-                setHorizontalWeight(slot2Root, 1f, 0)
-                slot3Root.visibility = View.VISIBLE
-                setHorizontalWeight(slot3Root, 1f, gapPx)
-
-                rightCol.visibility = View.GONE
+                else -> false
             }
         }
 
-        // Release VirtualDisplays for hidden slots to preserve RAM/CPU on SDM450
-        for (slot in 1..3) {
-            if (slot > mode.visiblePipCount) {
-                pipHosts[slot]?.release()
+        // 2. Sub Divider (Horizontal in 3-PiP Stacked; Vertical in 3-PiP Columns & 2-PiP + Widget)
+        var subDownCoord = 0f
+        var subStartRatio = 0.50f
+        var subDragging = false
+
+        binding.dividerSub.setOnTouchListener { _, event ->
+            val mode = prefs.pipLayoutMode
+            val isHorizontalBar = (mode == PipLayoutMode.THREE_PIP_STACKED)
+            val divPx = dpToPx(24)
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    subDownCoord = if (isHorizontalBar) event.rawY else event.rawX
+                    subStartRatio = subRatioFloat
+                    subDragging = false
+                    binding.dividerSubPill.setBackgroundResource(R.drawable.bg_divider_pill_active)
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val cur = if (isHorizontalBar) event.rawY else event.rawX
+                    val delta = cur - subDownCoord
+                    if (!subDragging && abs(delta) > touchSlop) {
+                        subDragging = true
+                        setAllHostsDragging(true)
+                    }
+                    if (subDragging) {
+                        val span = if (isHorizontalBar) {
+                            (binding.workspaceContainer.height - divPx).coerceAtLeast(1)
+                        } else {
+                            val totalUsableW = (binding.workspaceContainer.width - 2 * divPx).coerceAtLeast(1)
+                            (totalUsableW * (1f - mainRatioFloat)).toInt().coerceAtLeast(1)
+                        }
+                        subRatioFloat = (subStartRatio + delta / span.toFloat()).coerceIn(0.25f, 0.75f)
+                        layoutWorkspace(syncVirtualDisplays = false)
+                        val p = (subRatioFloat * 100f).roundToInt()
+                        showResizeHud("$p%  |  ${100 - p}%", autoHide = false)
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    binding.dividerSubPill.setBackgroundResource(R.drawable.bg_divider_pill)
+                    if (subDragging) {
+                        subDragging = false
+                        prefs.pipSubRatio = (subRatioFloat * 100f).roundToInt()
+                        setAllHostsDragging(false)
+                        layoutWorkspace(syncVirtualDisplays = true)
+                        hideResizeHudDelayed(500L)
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        handleSubDividerSwap()
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun handleMainDividerSwap() {
+        val mode = prefs.pipLayoutMode
+        when (mode) {
+            PipLayoutMode.ONE_PIP_WIDGET -> {
+                swapWidgetSide = !swapWidgetSide
+                prefs.swapWidgetSide = swapWidgetSide
+                layoutWorkspace(syncVirtualDisplays = true)
+                showResizeHud(if (swapWidgetSide) "Widget ⇄ PiP ${slotOrder[0]}" else "PiP ${slotOrder[0]} ⇄ Widget", autoHide = true)
+            }
+            PipLayoutMode.TWO_PIP_FULL,
+            PipLayoutMode.TWO_PIP_WIDGET,
+            PipLayoutMode.THREE_PIP_STACKED,
+            PipLayoutMode.THREE_PIP_COLUMNS -> {
+                val a = slotOrder[0]
+                val b = slotOrder[1]
+                slotOrder[0] = b
+                slotOrder[1] = a
+                prefs.pipSlotOrder = slotOrder
+                layoutWorkspace(syncVirtualDisplays = true)
+                showResizeHud("Đổi vị trí: PiP $b ⇄ PiP $a", autoHide = true)
+            }
+        }
+    }
+
+    private fun handleSubDividerSwap() {
+        val mode = prefs.pipLayoutMode
+        when (mode) {
+            PipLayoutMode.TWO_PIP_WIDGET -> {
+                swapWidgetSide = !swapWidgetSide
+                prefs.swapWidgetSide = swapWidgetSide
+                layoutWorkspace(syncVirtualDisplays = true)
+                showResizeHud(if (swapWidgetSide) "Widget ⇄ PiP ${slotOrder[1]}" else "PiP ${slotOrder[1]} ⇄ Widget", autoHide = true)
+            }
+            PipLayoutMode.THREE_PIP_STACKED,
+            PipLayoutMode.THREE_PIP_COLUMNS -> {
+                val b = slotOrder[1]
+                val c = slotOrder[2]
+                slotOrder[1] = c
+                slotOrder[2] = b
+                prefs.pipSlotOrder = slotOrder
+                layoutWorkspace(syncVirtualDisplays = true)
+                showResizeHud("Đổi vị trí: PiP $c ⇄ PiP $b", autoHide = true)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun setAllHostsDragging(dragging: Boolean) {
+        pipHosts.values.forEach { it.setDragging(dragging) }
+    }
+
+    private fun showResizeHud(text: String, autoHide: Boolean) {
+        clockHandler.removeCallbacks(hudHideRunnable)
+        binding.tvResizeHud.text = text
+        binding.tvResizeHud.visibility = View.VISIBLE
+        if (autoHide) {
+            clockHandler.postDelayed(hudHideRunnable, 1100L)
+        }
+    }
+
+    private fun hideResizeHudDelayed(delayMs: Long) {
+        clockHandler.removeCallbacks(hudHideRunnable)
+        clockHandler.postDelayed(hudHideRunnable, delayMs)
+    }
+
+    private fun isThreeColumnMode(mode: PipLayoutMode): Boolean =
+        mode == PipLayoutMode.TWO_PIP_WIDGET || mode == PipLayoutMode.THREE_PIP_COLUMNS
+
+    private fun slotRoot(slotId: Int): View = when (slotId) {
+        1 -> binding.pipSlot1.root
+        2 -> binding.pipSlot2.root
+        else -> binding.pipSlot3.root
+    }
+
+    private fun placeView(v: View, x: Int, y: Int, w: Int, h: Int) {
+        v.visibility = View.VISIBLE
+        val lp = (v.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(w, h)
+        lp.width = w.coerceAtLeast(1)
+        lp.height = h.coerceAtLeast(1)
+        lp.leftMargin = x
+        lp.topMargin = y
+        v.layoutParams = lp
+    }
+
+    private fun configureSubDividerOrientation(horizontalBar: Boolean) {
+        val pillLp = binding.dividerSubPill.layoutParams as FrameLayout.LayoutParams
+        if (horizontalBar) {
+            pillLp.width = dpToPx(84)
+            pillLp.height = dpToPx(5)
+            binding.ivDividerSubSwap.setImageResource(R.drawable.ic_swap_vert)
+        } else {
+            pillLp.width = dpToPx(5)
+            pillLp.height = dpToPx(84)
+            binding.ivDividerSubSwap.setImageResource(R.drawable.ic_swap_horiz)
+        }
+        binding.dividerSubPill.layoutParams = pillLp
+    }
+
+    /**
+     * Positions all visible PiP frames, Widget Column, and interactive Dividers using FrameLayout margins.
+     * Because views are never detached, swapping or resizing keeps YouTube & Maps running seamlessly!
+     */
+    private fun layoutWorkspace(syncVirtualDisplays: Boolean) {
+        val w = binding.workspaceContainer.width
+        val h = binding.workspaceContainer.height
+        if (w <= 0 || h <= 0) return
+
+        val mode = prefs.pipLayoutMode
+        val div = dpToPx(24)
+
+        val v0 = slotRoot(slotOrder[0])
+        val v1 = slotRoot(slotOrder[1])
+        val v2 = slotRoot(slotOrder[2])
+        val widgetView = binding.rightColumn
+
+        when (mode) {
+            PipLayoutMode.ONE_PIP_WIDGET -> {
+                val usableW = (w - div).coerceAtLeast(1)
+                val leftW = (usableW * mainRatioFloat.coerceIn(0.25f, 0.75f)).roundToInt()
+                val rightW = (usableW - leftW).coerceAtLeast(1)
+
+                if (!swapWidgetSide) {
+                    placeView(v0, 0, 0, leftW, h)
+                    placeView(widgetView, leftW + div, 0, rightW, h)
+                } else {
+                    placeView(widgetView, 0, 0, leftW, h)
+                    placeView(v0, leftW + div, 0, rightW, h)
+                }
+                placeView(binding.dividerMain, leftW, 0, div, h)
+                v1.visibility = View.GONE
+                v2.visibility = View.GONE
+                binding.dividerSub.visibility = View.GONE
+            }
+
+            PipLayoutMode.TWO_PIP_FULL -> {
+                val usableW = (w - div).coerceAtLeast(1)
+                val leftW = (usableW * mainRatioFloat.coerceIn(0.25f, 0.75f)).roundToInt()
+                val rightW = (usableW - leftW).coerceAtLeast(1)
+
+                placeView(v0, 0, 0, leftW, h)
+                placeView(binding.dividerMain, leftW, 0, div, h)
+                placeView(v1, leftW + div, 0, rightW, h)
+
+                v2.visibility = View.GONE
+                widgetView.visibility = View.GONE
+                binding.dividerSub.visibility = View.GONE
+            }
+
+            PipLayoutMode.TWO_PIP_WIDGET -> {
+                val usableW = (w - 2 * div).coerceAtLeast(1)
+                val col1W = (usableW * mainRatioFloat.coerceIn(0.22f, 0.58f)).roundToInt()
+                val remW = (usableW - col1W).coerceAtLeast(1)
+                val col2W = (remW * subRatioFloat.coerceIn(0.25f, 0.75f)).roundToInt()
+                val col3W = (remW - col2W).coerceAtLeast(1)
+
+                placeView(v0, 0, 0, col1W, h)
+                placeView(binding.dividerMain, col1W, 0, div, h)
+                configureSubDividerOrientation(horizontalBar = false)
+
+                if (!swapWidgetSide) {
+                    placeView(v1, col1W + div, 0, col2W, h)
+                    placeView(binding.dividerSub, col1W + div + col2W, 0, div, h)
+                    placeView(widgetView, col1W + 2 * div + col2W, 0, col3W, h)
+                } else {
+                    placeView(widgetView, col1W + div, 0, col2W, h)
+                    placeView(binding.dividerSub, col1W + div + col2W, 0, div, h)
+                    placeView(v1, col1W + 2 * div + col2W, 0, col3W, h)
+                }
+                v2.visibility = View.GONE
+            }
+
+            PipLayoutMode.THREE_PIP_STACKED -> {
+                val usableW = (w - div).coerceAtLeast(1)
+                val leftW = (usableW * mainRatioFloat.coerceIn(0.25f, 0.75f)).roundToInt()
+                val rightW = (usableW - leftW).coerceAtLeast(1)
+
+                val usableH = (h - div).coerceAtLeast(1)
+                val topH = (usableH * subRatioFloat.coerceIn(0.25f, 0.75f)).roundToInt()
+                val botH = (usableH - topH).coerceAtLeast(1)
+
+                placeView(v0, 0, 0, leftW, h)
+                placeView(binding.dividerMain, leftW, 0, div, h)
+
+                configureSubDividerOrientation(horizontalBar = true)
+                placeView(v1, leftW + div, 0, rightW, topH)
+                placeView(binding.dividerSub, leftW + div, topH, rightW, div)
+                placeView(v2, leftW + div, topH + div, rightW, botH)
+
+                widgetView.visibility = View.GONE
+            }
+
+            PipLayoutMode.THREE_PIP_COLUMNS -> {
+                val usableW = (w - 2 * div).coerceAtLeast(1)
+                val col1W = (usableW * mainRatioFloat.coerceIn(0.22f, 0.58f)).roundToInt()
+                val remW = (usableW - col1W).coerceAtLeast(1)
+                val col2W = (remW * subRatioFloat.coerceIn(0.25f, 0.75f)).roundToInt()
+                val col3W = (remW - col2W).coerceAtLeast(1)
+
+                placeView(v0, 0, 0, col1W, h)
+                placeView(binding.dividerMain, col1W, 0, div, h)
+                placeView(v1, col1W + div, 0, col2W, h)
+                configureSubDividerOrientation(horizontalBar = false)
+                placeView(binding.dividerSub, col1W + div + col2W, 0, div, h)
+                placeView(v2, col1W + 2 * div + col2W, 0, col3W, h)
+
+                widgetView.visibility = View.GONE
+            }
+        }
+
+        if (syncVirtualDisplays) {
+            binding.workspaceContainer.post {
+                val activeSlots = slotOrder.take(mode.visiblePipCount).toSet()
+                for (slot in activeSlots) {
+                    pipHosts[slot]?.syncSize()
+                }
+            }
+        }
+    }
+
+    private fun applyPipLayout(restoreApps: Boolean) {
+        loadWorkspacePrefs()
+        val mode = prefs.pipLayoutMode
+        val activeSlots = slotOrder.take(mode.visiblePipCount).toSet()
+        val lockOrient = prefs.lockPipOrientation
+
+        layoutWorkspace(syncVirtualDisplays = true)
+
+        var staggerIdx = 0
+        for (slot in slotOrder) {
+            val host = pipHosts[slot]
+            host?.setOrientationLock(lockOrient)
+            if (slot !in activeSlots) {
+                host?.release()
             } else {
                 val slotBinding = pipSlotBindings[slot]
                 slotBinding?.tvPipDpi?.text = prefs.getPipDpi(slot).toString()
@@ -293,9 +592,9 @@ class MainActivity : AppCompatActivity() {
                     slotBinding?.tvPipAppName?.text = "Chạm để chọn ứng dụng"
                     slotBinding?.pipEmptyState?.visibility = View.VISIBLE
                     slotBinding?.pipTextureView?.visibility = View.GONE
-                } else if (restoreApps && pipHosts[slot]?.isSystemCapable == true) {
-                    // Stagger startup slightly (220ms, 560ms, 900ms) for smooth multi-PiP launch
-                    openInPip(slot, pkg, delayMs = 220L + (slot - 1) * 340L)
+                } else if (restoreApps && host?.isSystemCapable == true) {
+                    openInPip(slot, pkg, delayMs = 220L + staggerIdx * 340L)
+                    staggerIdx++
                 } else {
                     slotBinding?.tvPipAppName?.text = getAppLabelOrPackage(pkg)
                 }
@@ -303,29 +602,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setHorizontalWeight(view: View, weight: Float, marginStartPx: Int) {
-        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight)
-        lp.marginStart = marginStartPx
-        lp.topMargin = 0
-        view.layoutParams = lp
-    }
-
-    private fun setVerticalWeight(view: View, weight: Float, marginTopPx: Int) {
-        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, weight)
-        lp.marginStart = 0
-        lp.topMargin = marginTopPx
-        view.layoutParams = lp
-    }
-
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
     private fun setupDock() {
-        binding.btnDockHome.setOnClickListener {
-            closeAppDrawer()
-        }
+        binding.btnDockHome.setOnClickListener { closeAppDrawer() }
         binding.btnDockMap.setOnClickListener {
             closeAppDrawer()
-            openInPip(1, prefs.mapPackage)
+            openInPip(slotOrder[0], prefs.mapPackage)
         }
         binding.btnDockMusic.setOnClickListener {
             launchPackageNormally(prefs.musicPackage)
@@ -518,9 +801,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    /**
-     * Dedicated Multi-PiP Settings Dialog (1~3 PiP layout, ratio, app assignment & DPI per slot).
-     */
     private fun showPipSettingsDialog() {
         val dlgBinding = DialogPipSettingsBinding.inflate(layoutInflater)
 
@@ -533,17 +813,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         val currentRatio = prefs.pipMainRatio
-        dlgBinding.seekSplitRatio.progress = (currentRatio - 40).coerceIn(0, 30)
+        dlgBinding.seekSplitRatio.progress = (currentRatio - 25).coerceIn(0, 50)
         dlgBinding.tvSplitRatioValue.text = "${currentRatio}% / ${100 - currentRatio}%"
         dlgBinding.seekSplitRatio.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val r = 40 + progress
+                val r = 25 + progress
                 dlgBinding.tvSplitRatioValue.text = "${r}% / ${100 - r}%"
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
 
+        dlgBinding.swLockPipOrientation.isChecked = prefs.lockPipOrientation
         dlgBinding.swAutoRestorePip.isChecked = prefs.autoRestorePip
 
         val tempPkgs = mutableMapOf(
@@ -598,6 +879,15 @@ class MainActivity : AppCompatActivity() {
         dlgBinding.btnClearSlot2.setOnClickListener { tempPkgs[2] = ""; refreshSlotLabels() }
         dlgBinding.btnClearSlot3.setOnClickListener { tempPkgs[3] = ""; refreshSlotLabels() }
 
+        dlgBinding.btnResetPipOrder.setOnClickListener {
+            prefs.pipSlotOrder = listOf(1, 2, 3)
+            prefs.pipMainRatio = 55
+            prefs.pipSubRatio = 50
+            prefs.swapWidgetSide = false
+            dlgBinding.seekSplitRatio.progress = 30 // 55%
+            Toast.makeText(this, "Đã đặt lại thứ tự PiP 1-2-3 và tỷ lệ mặc định", Toast.LENGTH_SHORT).show()
+        }
+
         dlgBinding.btnClosePipSettings.setOnClickListener { dialog.dismiss() }
 
         dlgBinding.btnApplyPipSettings.setOnClickListener {
@@ -609,7 +899,8 @@ class MainActivity : AppCompatActivity() {
                 else -> PipLayoutMode.ONE_PIP_WIDGET
             }
             prefs.pipLayoutMode = selectedMode
-            prefs.pipMainRatio = 40 + dlgBinding.seekSplitRatio.progress
+            prefs.pipMainRatio = 25 + dlgBinding.seekSplitRatio.progress
+            prefs.lockPipOrientation = dlgBinding.swLockPipOrientation.isChecked
             prefs.autoRestorePip = dlgBinding.swAutoRestorePip.isChecked
 
             for (slot in 1..3) {
@@ -654,6 +945,7 @@ class MainActivity : AppCompatActivity() {
             slotBinding.pipEmptyState.visibility = View.GONE
             slotBinding.pipTextureView.visibility = View.VISIBLE
         }
+        host.setOrientationLock(prefs.lockPipOrientation)
         host.embedPackage(pkg, prefs.getPipDpi(slot), delayMs)
     }
 

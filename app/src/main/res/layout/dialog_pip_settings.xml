@@ -121,7 +121,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:max="30"
+            android:max="50"
             android:progress="15" />
 
         <!-- 3. Configure Apps & DPI for PiP 1, 2, 3 -->
@@ -350,6 +350,17 @@
                 app:cornerRadius="10dp" />
         </LinearLayout>
 
+        <!-- Orientation Lock Toggle -->
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swLockPipOrientation"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:checked="true"
+            android:text="Chống xoay ngang (giữ YouTube/Video thẳng đứng khi ấn Fullscreen)"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
         <!-- Auto restore toggle -->
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/swAutoRestorePip"
@@ -368,6 +379,17 @@
             android:layout_marginTop="18dp"
             android:gravity="end"
             android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnResetPipOrder"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginEnd="10dp"
+                android:text="Đặt lại vị trí"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                app:backgroundTint="#26F59E0B"
+                app:cornerRadius="12dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnClosePipSettings"
