@@ -6,13 +6,20 @@ on:
     tags: [ 'v*' ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        run: |
+          git init
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${GITHUB_REF_NAME:-main}"
+          git checkout FETCH_HEAD
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
