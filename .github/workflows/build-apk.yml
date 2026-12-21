@@ -1,0 +1,65 @@
+name: Build May Launcher APKs
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Standard & System APKs
+        run: gradle assembleStandardDebug assembleSystemDebug --no-daemon
+
+      - name: Re-sign System APK with AOSP Public Platform Testkey
+        run: |
+          mkdir -p out_apks signing_tmp
+          cp app/build/outputs/apk/standard/debug/app-standard-debug.apk out_apks/MayLauncher-standard.apk
+          cp app/build/outputs/apk/system/debug/app-system-debug.apk out_apks/MayLauncher-system-unsigned.apk
+
+          curl -fsSL https://raw.githubusercontent.com/aosp-mirror/platform_build/master/target/product/security/platform.pk8 -o signing_tmp/platform.pk8 || true
+          curl -fsSL https://raw.githubusercontent.com/aosp-mirror/platform_build/master/target/product/security/platform.x509.pem -o signing_tmp/platform.x509.pem || true
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+
+          if [ -s signing_tmp/platform.pk8 ] && [ -s signing_tmp/platform.x509.pem ] && [ -n "$APKSIGNER" ]; then
+            "$ZIPALIGN" -f -p 4 out_apks/MayLauncher-system-unsigned.apk out_apks/MayLauncher-system-aligned.apk
+            "$APKSIGNER" sign \
+              --key signing_tmp/platform.pk8 \
+              --cert signing_tmp/platform.x509.pem \
+              --out out_apks/MayLauncher-system-platform.apk \
+              out_apks/MayLauncher-system-aligned.apk
+            rm -f out_apks/MayLauncher-system-unsigned.apk out_apks/MayLauncher-system-aligned.apk
+          else
+            mv out_apks/MayLauncher-system-unsigned.apk out_apks/MayLauncher-system-debug.apk
+          fi
+
+      - name: Generate SHA-256
+        run: |
+          cd out_apks
+          sha256sum *.apk > checksums.txt
+          cat checksums.txt
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MayLauncher-APKs
+          path: out_apks/*
