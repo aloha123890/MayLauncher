@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var otaManager: OtaManager
     private lateinit var appAdapter: AppDrawerAdapter
 
+    private var isPickingForPip = false
     private val dpiSteps = listOf(160, 200, 240, 280, 320)
     private val clockHandler = Handler(Looper.getMainLooper())
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -98,7 +99,7 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (binding.appDrawerOverlay.visibility == View.VISIBLE) {
-            binding.appDrawerOverlay.visibility = View.GONE
+            closeAppDrawer()
             return
         }
         // Launcher root swallows Back press so user stays on Home
@@ -121,6 +122,9 @@ class MainActivity : AppCompatActivity() {
         pipHost = EmbeddedAppHost(this, binding.pipSurfaceView) { status ->
             runOnUiThread {
                 binding.tvPipModeHint.text = status
+                if (binding.pipSurfaceView.visibility == View.VISIBLE) {
+                    Toast.makeText(this, status, Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
@@ -144,15 +148,16 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnQuickPipMap.setOnClickListener { openInPip(prefs.mapPackage) }
         binding.btnQuickPipYoutube.setOnClickListener { openInPip("com.google.android.youtube") }
-        binding.btnQuickPickPipApp.setOnClickListener { showAppDrawer() }
+        binding.btnQuickPickPipApp.setOnClickListener { showAppDrawer(pickForPip = true) }
+        binding.tvPipAppName.setOnClickListener { showAppDrawer(pickForPip = true) }
     }
 
     private fun setupDock() {
         binding.btnDockHome.setOnClickListener {
-            binding.appDrawerOverlay.visibility = View.GONE
+            closeAppDrawer()
         }
         binding.btnDockMap.setOnClickListener {
-            binding.appDrawerOverlay.visibility = View.GONE
+            closeAppDrawer()
             openInPip(prefs.mapPackage)
         }
         binding.btnDockMusic.setOnClickListener {
@@ -168,14 +173,14 @@ class MainActivity : AppCompatActivity() {
                     "Giữ lâu icon app Mazda/Car Info trong Kho Ứng Dụng để gán vào nút Xe",
                     Toast.LENGTH_LONG
                 ).show()
-                showAppDrawer()
+                showAppDrawer(pickForPip = false)
             }
         }
         binding.btnDockApps.setOnClickListener {
             if (binding.appDrawerOverlay.visibility == View.VISIBLE) {
-                binding.appDrawerOverlay.visibility = View.GONE
+                closeAppDrawer()
             } else {
-                showAppDrawer()
+                showAppDrawer(pickForPip = false)
             }
         }
         binding.btnDockSettings.setOnClickListener { showSettingsDialog() }
@@ -234,22 +239,36 @@ class MainActivity : AppCompatActivity() {
     private fun setupAppDrawer() {
         appAdapter = AppDrawerAdapter(
             onClick = { app ->
-                binding.appDrawerOverlay.visibility = View.GONE
-                launchPackageNormally(app.packageName)
+                val forPip = isPickingForPip
+                closeAppDrawer()
+                if (forPip) {
+                    openInPip(app.packageName)
+                } else {
+                    launchPackageNormally(app.packageName)
+                }
             },
             onLongClick = { app -> showPinOptionsDialog(app) }
         )
         binding.rvApps.layoutManager = GridLayoutManager(this, 6)
         binding.rvApps.adapter = appAdapter
-        binding.btnCloseDrawer.setOnClickListener {
-            binding.appDrawerOverlay.visibility = View.GONE
-        }
+        binding.btnCloseDrawer.setOnClickListener { closeAppDrawer() }
         loadInstalledApps()
     }
 
-    private fun showAppDrawer() {
+    private fun showAppDrawer(pickForPip: Boolean = false) {
+        isPickingForPip = pickForPip
+        binding.tvDrawerTitle.text = if (pickForPip) {
+            "Chọn App chạy trong khung PiP (1 chạm)"
+        } else {
+            getString(R.string.all_apps)
+        }
         binding.appDrawerOverlay.visibility = View.VISIBLE
         loadInstalledApps()
+    }
+
+    private fun closeAppDrawer() {
+        isPickingForPip = false
+        binding.appDrawerOverlay.visibility = View.GONE
     }
 
     private fun loadInstalledApps() {
@@ -285,7 +304,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        binding.appDrawerOverlay.visibility = View.GONE
+                        closeAppDrawer()
                         openInPip(app.packageName)
                     }
                     1 -> {
@@ -386,7 +405,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     is OtaCheckResult.UpdateAvailable -> {
                         val rel = res.release
-                        dlgBinding.tvOtaStatus.text = "Có bản mới v${rel.versionName}:${rel.changelog}Đang tải..."
+                        dlgBinding.tvOtaStatus.text = "Có bản mới v${rel.versionName}:\n${rel.changelog}\nĐang tải..."
                         val dl = otaManager.downloadAndVerify(rel) { pct ->
                             runOnUiThread { dlgBinding.tvOtaStatus.text = "Đang tải v${rel.versionName}: $pct%" }
                         }
