@@ -2,6 +2,7 @@ package vn.maylauncher.car.ui.glass
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -34,7 +35,8 @@ class LiquidGlassDrawable(
     private val owner: View?,
     private val radius: Float,
     private val hairline: Float,
-    private val style: GlassStyle
+    private val style: GlassStyle,
+    private val light: Boolean
 ) : Drawable() {
 
     private val rect = RectF()
@@ -60,7 +62,6 @@ class LiquidGlassDrawable(
         if (w <= 0f || h <= 0f) return
 
         val d = Glass.depth
-        val light = Glass.light
         val colors = when (style) {
             GlassStyle.CARD, GlassStyle.DOCK ->
                 if (light) argb(d + 0.14f, 0xFFFFFF) to argb(d, 0xF1F4F9)
@@ -127,7 +128,6 @@ class LiquidGlassDrawable(
 
 object Glass {
     var rich = true
-    var light = true
     /** Độ đậm của kính, 0.30 (trong) .. 0.75 (đậm). */
     var depth = 0.52f
 
@@ -149,6 +149,26 @@ object Glass {
         frostScaleY = screenH / bitmap.height.toFloat()
     }
 
+    fun isNight(context: Context): Boolean =
+        context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+    /** Độ sáng trung bình (0..1) của ảnh nền trong một vùng màn hình, để chọn chữ trắng hay đen. */
+    fun brightness(left: Int, top: Int, right: Int, bottom: Int): Float {
+        val bmp = frostBitmap ?: return 0.5f
+        val x0 = (left / frostScaleX).toInt().coerceIn(0, bmp.width - 1)
+        val x1 = (right / frostScaleX).toInt().coerceIn(x0, bmp.width - 1)
+        val y0 = (top / frostScaleY).toInt().coerceIn(0, bmp.height - 1)
+        val y1 = (bottom / frostScaleY).toInt().coerceIn(y0, bmp.height - 1)
+        var sum = 0f
+        var count = 0
+        for (y in y0..y1 step 2) for (x in x0..x1 step 2) {
+            val c = bmp.getPixel(x, y)
+            sum += (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
+            count++
+        }
+        return if (count == 0) 0.5f else sum / count
+    }
+
     /** Bề mặt lớn, có nền nhoè phía sau. */
     fun surface(view: View, style: GlassStyle, radiusDp: Float): Drawable =
         create(view.context, view, style, radiusDp)
@@ -159,7 +179,7 @@ object Glass {
 
     fun button(context: Context, active: Boolean = false, radiusDp: Float = 20f): Drawable =
         RippleDrawable(
-            ColorStateList.valueOf(if (light && !active) Color.argb(40, 0, 0, 0) else Color.argb(80, 255, 255, 255)),
+            ColorStateList.valueOf(if (!isNight(context) && !active) Color.argb(40, 0, 0, 0) else Color.argb(80, 255, 255, 255)),
             plain(context, if (active) GlassStyle.ACTIVE else GlassStyle.BUTTON, radiusDp),
             null
         )
@@ -175,6 +195,6 @@ object Glass {
 
     private fun create(context: Context, owner: View?, style: GlassStyle, radiusDp: Float): Drawable {
         val d = context.resources.displayMetrics.density
-        return LiquidGlassDrawable(owner, radiusDp * d, max(1f, 1.2f * d), style)
+        return LiquidGlassDrawable(owner, radiusDp * d, max(1f, 1.2f * d), style, !isNight(context))
     }
 }

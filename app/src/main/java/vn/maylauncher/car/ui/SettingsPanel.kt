@@ -84,6 +84,11 @@ class SettingsPanel(
 
     val isOpen: Boolean get() = container.visibility == View.VISIBLE
 
+    fun openAppearance() {
+        pageIndex = 0
+        open()
+    }
+
     fun open() {
         container.removeAllViews()
         container.addView(buildShell(), FrameLayout.LayoutParams(MATCH, MATCH))
@@ -209,7 +214,7 @@ class SettingsPanel(
     }
 
     private fun screen(p: LinearLayout) {
-        action(p, "Sắp xếp màn phụ", "Thêm, gỡ, kéo đổi chỗ và đổi cỡ thẻ", "Mở") { actions.arrangeDashboard() }
+        action(p, "Sắp xếp màn phụ", "Thẻ, widget, ảnh xe, dòng chữ", "Mở") { actions.arrangeDashboard() }
         action(p, "Nơi xem thời tiết", prefs.weatherPlace.substringAfterLast(";").ifBlank { "Theo vị trí xe" }, "Đổi") {
             actions.chooseWeatherPlace()
         }

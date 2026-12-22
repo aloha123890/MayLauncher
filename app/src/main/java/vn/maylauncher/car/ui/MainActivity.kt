@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.ComponentName
@@ -44,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import vn.maylauncher.car.MayLauncherApp
 import vn.maylauncher.car.R
+import vn.maylauncher.car.core.CardImages
 import vn.maylauncher.car.core.CrashHandler
 import vn.maylauncher.car.core.LunarCalendarUtil
 import vn.maylauncher.car.core.PerfProfile
@@ -154,7 +156,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
                 calendarPopup.open(if (view === binding.tvDockTime) view else binding.tvLunarDate)
             }
         }
-        dashboard = Dashboard(binding.dashboardOverlay, prefs, tpms, this)
+        dashboard = Dashboard(binding.dashboardOverlay, prefs, tpms, lifecycleScope, this)
         dockBar = DockBar(
             binding.rvDock, prefs,
             icons = { iconLoader },
@@ -278,7 +280,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             return
         }
         if (dashboard.isOpen) {
-            if (dashboard.isEditing) dashboard.setEditing(false) else closeDashboard()
+            if (!dashboard.onBack()) closeDashboard()
             return
         }
         // Phím Back vừa gửi vào khung có thể dội ngược lại launcher trên Android 9
@@ -300,7 +302,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     private fun applyAppearance() {
         Glass.rich = perf.richGlass
-        Glass.light = prefs.lightTheme
         Glass.depth = prefs.glassDepth / 100f
         timeFormat = SimpleDateFormat(if (prefs.use24Hour) "HH:mm" else "h:mm", Locale.getDefault())
 
@@ -1295,7 +1296,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     }
 
     /** Mở app ngay trong khung: khung đang chạy app đó, rồi tới khung trống, rồi khung vừa dùng. */
-    private fun openApp(pkg: String) {
+    override fun openApp(pkg: String) {
         settingsPanel.close()
         if (pipHosts[slotOrder[0]]?.isSystemCapable != true) {
             launchPackageNormally(pkg) // bản Standard không nhúng được app
@@ -1511,20 +1512,18 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         runCatching { updateTpmsPower() }
     }
 
-    override fun pickWidget() {
-        val manager = AppWidgetManager.getInstance(this)
-        val providers = runCatching { manager.installedProviders }.getOrDefault(emptyList())
-            .map { it to "${getAppLabelOrPackage(it.provider.packageName)}: ${it.loadLabel(packageManager)}" }
+    override fun widgetProviders(): List<Pair<AppWidgetProviderInfo, String>> =
+        runCatching { AppWidgetManager.getInstance(this).installedProviders }.getOrDefault(emptyList())
+            .map { it to getAppLabelOrPackage(it.provider.packageName) }
             .sortedBy { it.second.lowercase(Locale.getDefault()) }
-        if (providers.isEmpty()) {
-            Toast.makeText(this, "Máy chưa có ứng dụng nào kèm widget", Toast.LENGTH_SHORT).show()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Thêm widget")
-            .setItems(providers.map { it.second }.toTypedArray()) { _, i -> bindWidget(providers[i].first.provider) }
-            .show()
-    }
+
+    override fun addWidget(info: AppWidgetProviderInfo) = bindWidget(info.provider)
+
+    override fun pickCardImage() = pickImage(REQ_CARD_IMAGE)
+
+    override fun pickAppFor(onPicked: (String) -> Unit) = showAppDrawer(pickSlot = null, onPicked = onPicked)
+
+    override fun openWallpaperSettings() = settingsPanel.openAppearance()
 
     @Suppress("DEPRECATION")
     private fun bindWidget(provider: ComponentName) {
@@ -1560,7 +1559,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     private fun saveWidget(id: Int) {
         pendingWidget = 0
         runCatching { widgetHost.startListening() }
-        if (!dashboard.addWidget(id)) deleteWidget(id)
+        dashboard.addWidgetId(id)
     }
 
     private fun dropPendingWidget() {
@@ -1613,12 +1612,14 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         }
     }
 
+    override fun pickWallpaperImage() = pickImage(REQ_WALLPAPER)
+
     @Suppress("DEPRECATION")
-    override fun pickWallpaperImage() {
+    private fun pickImage(request: Int) {
         // Nhiều ROM màn ô tô không có trình chọn tệp chuẩn nên thử lần lượt hai cách
         for (action in listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)) {
             val intent = Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
-            if (runCatching { startActivityForResult(intent, REQ_WALLPAPER) }.isSuccess) return
+            if (runCatching { startActivityForResult(intent, request) }.isSuccess) return
         }
         Toast.makeText(this, "Máy này chưa có ứng dụng chọn ảnh", Toast.LENGTH_SHORT).show()
     }
@@ -1637,7 +1638,16 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             }
             return
         }
-        if (requestCode != REQ_WALLPAPER || resultCode != RESULT_OK || uri == null) return
+        if (resultCode != RESULT_OK || uri == null) return
+        if (requestCode == REQ_CARD_IMAGE) {
+            lifecycleScope.launch {
+                val name = withContext(Dispatchers.IO) { CardImages.importImage(applicationContext, uri) }
+                if (name != null) dashboard.addImage(name)
+                else Toast.makeText(this@MainActivity, "Không đọc được ảnh này", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (requestCode != REQ_WALLPAPER) return
         val dm = resources.displayMetrics
         lifecycleScope.launch {
             val saved = withContext(Dispatchers.IO) {
@@ -1760,6 +1770,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         private const val REQ_LOCATION = 1001
         private const val REQ_WALLPAPER = 1002
         private const val REQ_WIDGET_BIND = 1003
+        private const val REQ_CARD_IMAGE = 1005
         private const val REQ_WIDGET_SETUP = 1004
         private const val WIDGET_HOST_ID = 1024
         private const val FORCE_RESIZABLE = "force_resizable_activities"

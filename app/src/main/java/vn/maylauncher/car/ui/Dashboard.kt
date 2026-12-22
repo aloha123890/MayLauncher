@@ -2,24 +2,39 @@ package vn.maylauncher.car.ui
 
 import android.annotation.SuppressLint
 import android.app.Notification
+import android.appwidget.AppWidgetProviderInfo
+import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.content.res.ColorStateList
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import vn.maylauncher.car.R
+import vn.maylauncher.car.core.CardImages
 import vn.maylauncher.car.core.LauncherPrefs
 import vn.maylauncher.car.media.MayNotificationListenerService
 import vn.maylauncher.car.media.MediaInfo
@@ -27,33 +42,49 @@ import vn.maylauncher.car.telemetry.TpmsHub
 import vn.maylauncher.car.telemetry.WeatherNow
 import vn.maylauncher.car.ui.glass.Glass
 import vn.maylauncher.car.ui.glass.GlassStyle
+import java.net.URLDecoder
+import java.net.URLEncoder
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Màn phụ: ẩn các khung app, để trống ảnh nền và chỉ hiện các thẻ người dùng chọn.
- * Mỗi thẻ nằm trên lưới [COLS] x [ROWS] ô, vị trí và cỡ do người dùng kéo trong chế độ sắp xếp.
+ * Màn phụ: ẩn các khung app, chỉ còn ảnh nền và những thẻ người dùng tự đặt.
+ * Thẻ đặt tự do theo bước lưới mịn [COLS] x [ROWS], được phép chồng lên nhau (ví dụ giờ đè lên ảnh xe).
+ * Mỗi thẻ có khung, màu chữ và cỡ riêng.
  */
 class Dashboard(
     private val container: FrameLayout,
     private val prefs: LauncherPrefs,
     private val tpms: TpmsHub,
+    private val scope: CoroutineScope,
     private val actions: Actions
 ) {
     enum class Card(val id: String, val label: String, val w: Int, val h: Int) {
-        CLOCK("clock", "Đồng hồ và tốc độ", 4, 3),
-        WEATHER("weather", "Thời tiết", 4, 3),
-        CALENDAR("calendar", "Lịch", 4, 5),
-        MUSIC("music", "Nhạc", 4, 3),
-        NOTIFICATIONS("notifications", "Thông báo", 4, 4),
-        TPMS("tpms", "Áp suất lốp", 4, 3)
+        CLOCK("clock", "Đồng hồ và ngày", 16, 9),
+        SPEED("speed", "Tốc độ", 8, 9),
+        WEATHER("weather", "Thời tiết", 18, 8),
+        CALENDAR("calendar", "Lịch tháng", 16, 20),
+        MUSIC("music", "Nhạc", 16, 11),
+        NOTIFICATIONS("notifications", "Thông báo", 16, 14),
+        TPMS("tpms", "Áp suất lốp", 16, 13)
     }
 
-    /** [key] là mã thẻ có sẵn, hoặc "w" kèm mã widget Android. */
-    private class Cell(val key: String, var x: Int, var y: Int, var w: Int, var h: Int) {
-        val widgetId: Int? get() = if (key.startsWith("w") && key != Card.WEATHER.id) key.drop(1).toIntOrNull() else null
+    /**
+     * [key]: mã thẻ có sẵn, "image" (ảnh người dùng), "car" (xe vẽ sẵn), "text", "app", hoặc "w" + mã widget.
+     * [tone]: a tự động, l chữ trắng, d chữ đen. [scale]: cỡ theo %. [data]: tên ảnh, chữ hoặc mã ứng dụng.
+     */
+    private class Cell(
+        val key: String, var x: Int, var y: Int, var w: Int, var h: Int,
+        var framed: Boolean = false, var tone: String = "a", var scale: Int = 100, var data: String = ""
+    ) {
+        val widgetId: Int? get() = if (key.length > 1 && key[0] == 'w') key.drop(1).toIntOrNull() else null
 
         fun hits(ox: Int, oy: Int, ow: Int, oh: Int): Boolean =
             x < ox + ow && ox < x + w && y < oy + oh && oy < y + h
+
+        fun encode(): String = listOf(
+            key, x, y, w, h, if (framed) 1 else 0, tone, scale, URLEncoder.encode(data, "UTF-8")
+        ).joinToString(",")
     }
 
     interface Actions {
@@ -71,13 +102,22 @@ class Dashboard(
         fun hasNotificationAccess(): Boolean
         fun openNotificationAccess()
         fun widgetView(id: Int, widthDp: Int, heightDp: Int): View?
-        fun pickWidget()
+        fun widgetProviders(): List<Pair<AppWidgetProviderInfo, String>>
+        fun addWidget(info: AppWidgetProviderInfo)
         fun deleteWidget(id: Int)
+        fun pickCardImage()
+        fun pickAppFor(onPicked: (String) -> Unit)
+        fun openApp(pkg: String)
+        fun openWallpaperSettings()
         fun onDashboardLayoutChanged()
     }
 
-    private val ctx = container.context
-    private val density = ctx.resources.displayMetrics.density
+    private val base: Context = container.context
+    /** Context đang dùng để dựng: mỗi thẻ có màu chữ và cỡ riêng nên có context riêng. */
+    private var ctx: Context = base
+    private val density: Float get() = ctx.resources.displayMetrics.density
+    private var frameless = false
+
     private var clock: TextView? = null
     private var solar: TextView? = null
     private var lunar: TextView? = null
@@ -88,6 +128,20 @@ class Dashboard(
     private var play: ImageButton? = null
     private var weatherBox: LinearLayout? = null
     private var notices: LinearLayout? = null
+    private var lastWeather: WeatherNow? = null
+
+    private val cells = ArrayList<Cell>()
+    private val holders = HashMap<Cell, FrameLayout>()
+    private var board: FrameLayout? = null
+    private var toolbar: View? = null
+    private var selected: Cell? = null
+    private var gridW = 0
+    private var gridH = 0
+    var isEditing = false
+        private set
+
+    private val picker = WidgetPicker(container, scope) { rebuild() }
+
     private val noticeRunnable = Runnable { renderNotices() }
     private val noticeListener: () -> Unit = {
         container.removeCallbacks(noticeRunnable)
@@ -95,15 +149,6 @@ class Dashboard(
     }
 
     val isOpen: Boolean get() = container.visibility == View.VISIBLE
-
-    private val cells = ArrayList<Cell>()
-    private val holders = HashMap<Cell, FrameLayout>()
-    private var grid: FrameLayout? = null
-    private var ghost: View? = null
-    private var gridW = 0
-    private var gridH = 0
-    var isEditing = false
-        private set
 
     fun open(width: Int, height: Int, edit: Boolean = false) {
         gridW = width
@@ -116,299 +161,483 @@ class Dashboard(
         rebuild()
     }
 
-    fun setEditing(value: Boolean) {
-        if (isEditing == value) return
-        isEditing = value
-        rebuild()
-    }
-
-    private fun rebuild() {
+    fun close() {
+        MayNotificationListenerService.listeners.remove(noticeListener)
+        container.removeCallbacks(noticeRunnable)
+        isEditing = false
+        selected = null
+        container.visibility = View.GONE
+        picker.close()
         container.removeAllViews()
         holders.clear()
+        board = null
+        toolbar = null
         forgetViews()
-        val board = FrameLayout(ctx)
-        grid = board
-        container.addView(board, FrameLayout.LayoutParams(MATCH, MATCH))
-        if (isEditing) board.setBackgroundColor(Color.argb(70, 0, 0, 0))
-        board.setOnLongClickListener {
-            setEditing(true)
-            true
-        }
-        val mark = View(ctx)
-        mark.visibility = View.GONE
-        board.addView(mark)
-        ghost = mark
-        cells.forEach { addHolder(it) }
-        if (isEditing) addToolbar(board) else if (cells.isEmpty()) {
-            board.addView(text(17f, R.color.text_primary, true).apply {
-                text = "Giữ vào đây để thêm thẻ"
-                gravity = Gravity.CENTER
-                background = Glass.plain(ctx, GlassStyle.PANEL, 22f)
-                setPadding(dp(24), dp(16), dp(24), dp(16))
-            }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
-        }
-        onTime()
-        onSpeed(actions.speed())
-        onMedia(actions.currentMedia())
-        renderNotices()
-        refreshWeather()
     }
 
-    // ---------------------------------------------------------------- Lưới
-
-    private fun cellW(): Float = gridW / COLS.toFloat()
-
-    private fun cellH(): Float = gridH / ROWS.toFloat()
-
-    private fun params(x: Int, y: Int, w: Int, h: Int): FrameLayout.LayoutParams {
-        val gap = dp(4)
-        val left = (x * cellW()).roundToInt()
-        val top = (y * cellH()).roundToInt()
-        val right = ((x + w) * cellW()).roundToInt()
-        val bottom = ((y + h) * cellH()).roundToInt()
-        // Thẻ sát mép thì áp sát mép, giữa hai thẻ hở 8dp
-        val l = if (x == 0) 0 else gap
-        val t = if (y == 0) 0 else gap
-        val r = if (x + w == COLS) 0 else gap
-        val b = if (y + h == ROWS) 0 else gap
-        return FrameLayout.LayoutParams(right - left - l - r, bottom - top - t - b).apply {
-            leftMargin = left + l
-            topMargin = top + t
+    /** Trả về true nếu phím Back đã được dùng ở đây. */
+    fun onBack(): Boolean {
+        if (picker.isOpen) {
+            picker.close()
+            return true
         }
-    }
-
-    private fun contentOf(cell: Cell): View? {
-        val id = cell.widgetId
-        if (id == null) return Card.values().firstOrNull { it.id == cell.key }?.let { build(it) }
-        val size = params(cell.x, cell.y, cell.w, cell.h)
-        val inner = dp(8)
-        val view = actions.widgetView(
-            id, ((size.width - 2 * inner) / density).toInt(), ((size.height - 2 * inner) / density).toInt()
-        ) ?: return null
-        (view.parent as? ViewGroup)?.removeView(view)
-        val frame = card()
-        frame.setPadding(inner, inner, inner, inner)
-        frame.addView(view, LinearLayout.LayoutParams(MATCH, MATCH))
-        return frame
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun addHolder(cell: Cell) {
-        val board = grid ?: return
-        val content = contentOf(cell) ?: text(14f, R.color.text_secondary, false).apply {
-            text = "Widget không còn"
-            gravity = Gravity.CENTER
-            background = Glass.plain(ctx, GlassStyle.PANEL, 22f)
-        }
-        val holder = FrameLayout(ctx)
-        holder.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
-        content.setOnLongClickListener {
-            setEditing(true)
-            true
+        if (selected != null) {
+            select(null)
+            return true
         }
         if (isEditing) {
-            val cover = View(ctx)
-            cover.background = outline(0, 2)
-            cover.setOnTouchListener(Drag(cell, holder, resize = false))
-            holder.addView(cover, FrameLayout.LayoutParams(MATCH, MATCH))
-            val handle = ImageView(ctx)
-            handle.setImageResource(R.drawable.ic_resize)
-            handle.imageTintList = ColorStateList.valueOf(Color.WHITE)
-            handle.setPadding(dp(11), dp(11), dp(11), dp(11))
-            handle.background = Glass.button(ctx, active = true, radiusDp = 16f)
-            handle.setOnTouchListener(Drag(cell, holder, resize = true))
-            holder.addView(handle, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM or Gravity.END))
-            val remove = ImageView(ctx)
-            remove.setImageResource(R.drawable.ic_close)
-            remove.setPadding(dp(11), dp(11), dp(11), dp(11))
-            remove.background = Glass.button(ctx, radiusDp = 16f)
-            remove.contentDescription = "Gỡ thẻ"
-            remove.setOnClickListener { removeCell(cell) }
-            holder.addView(remove, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END))
-        }
-        holders[cell] = holder
-        board.addView(holder, params(cell.x, cell.y, cell.w, cell.h))
-    }
-
-    private fun addToolbar(board: FrameLayout) {
-        val bar = LinearLayout(ctx)
-        bar.background = Glass.plain(ctx, GlassStyle.PANEL, 26f)
-        bar.setPadding(dp(8), dp(8), dp(8), dp(8))
-        fun button(label: String, active: Boolean, onClick: () -> Unit) {
-            val view = text(16f, if (active) R.color.on_accent else R.color.text_primary, true)
-            view.text = label
-            view.gravity = Gravity.CENTER
-            view.setPadding(dp(22), 0, dp(22), 0)
-            view.background = Glass.button(ctx, active, 20f)
-            view.setOnClickListener { onClick() }
-            bar.addView(view, LinearLayout.LayoutParams(WRAP, dp(48)).apply { marginEnd = dp(8) })
-        }
-        button("Thêm thẻ", false) { showAdd() }
-        button("Xong", true) { setEditing(false) }
-        board.addView(bar, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = dp(16)
-        })
-    }
-
-    private fun showAdd() {
-        val missing = Card.values().filter { card -> cells.none { it.key == card.id } }
-        val names = missing.map { it.label } + "Widget của ứng dụng khác"
-        AlertDialog.Builder(ctx)
-            .setTitle("Thêm thẻ")
-            .setItems(names.toTypedArray()) { _, i ->
-                val card = missing.getOrNull(i)
-                val added = if (card != null) place(card.id, card.w, card.h) else true
-                if (card == null) actions.pickWidget()
-                if (!added) noRoom()
-            }
-            .show()
-    }
-
-    /** Thêm widget vừa chọn vào chỗ trống. Trả về false khi màn đã kín. */
-    fun addWidget(id: Int): Boolean {
-        if (!isOpen) {
-            cells.clear()
-            cells.addAll(load(prefs))
-        }
-        val done = place("w$id", 4, 3)
-        if (!done) noRoom()
-        return done
-    }
-
-    private fun noRoom() = Toast.makeText(ctx, "Hết chỗ. Thu nhỏ hoặc gỡ bớt một thẻ.", Toast.LENGTH_SHORT).show()
-
-    private fun place(key: String, w: Int, h: Int): Boolean {
-        for ((sw, sh) in listOf(w to h, 4 to 3, 3 to 3, 3 to 2, 2 to 2)) {
-            for (y in 0..ROWS - sh) for (x in 0..COLS - sw) {
-                if (cells.none { it.hits(x, y, sw, sh) }) {
-                    val cell = Cell(key, x, y, sw, sh)
-                    cells.add(cell)
-                    save()
-                    if (isOpen) rebuild()
-                    return true
-                }
-            }
+            setEditing(false)
+            return true
         }
         return false
     }
 
-    private fun removeCell(cell: Cell) {
-        cells.remove(cell)
-        save()
-        cell.widgetId?.let { actions.deleteWidget(it) }
+    fun setEditing(value: Boolean) {
+        if (isEditing == value) return
+        isEditing = value
+        selected = null
         rebuild()
     }
 
-    private fun save() {
-        prefs.dashLayout = cells.joinToString(";") { "${it.key},${it.x},${it.y},${it.w},${it.h}" }.ifEmpty { "-" }
-        actions.onDashboardLayoutChanged()
+    private fun forgetViews() {
+        clock = null
+        solar = null
+        lunar = null
+        speed = null
+        art = null
+        song = null
+        artist = null
+        play = null
+        weatherBox = null
+        notices = null
     }
 
-    /** Đặt vào chỗ trống, hoặc đổi chỗ với đúng một thẻ khác nếu cả hai đều vừa. */
-    private fun tryMove(cell: Cell, x: Int, y: Int, w: Int, h: Int, apply: Boolean): Boolean {
-        val others = cells.filter { it !== cell && it.hits(x, y, w, h) }
-        if (others.isEmpty()) {
-            if (apply) {
-                cell.x = x; cell.y = y; cell.w = w; cell.h = h
+    private fun rebuild() {
+        if (!isOpen) return
+        container.removeAllViews()
+        holders.clear()
+        forgetViews()
+        val root = FrameLayout(base)
+        board = root
+        container.addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (isEditing) {
+            root.setBackgroundColor(Color.argb(45, 0, 0, 0))
+            root.setOnClickListener { select(null) }
+        } else {
+            root.setOnLongClickListener {
+                setEditing(true)
+                true
             }
-            return true
         }
-        val other = others.singleOrNull() ?: return false
-        if (w != cell.w || h != cell.h) return false
-        val nx = cell.x
-        val ny = cell.y
-        if (nx + other.w > COLS || ny + other.h > ROWS) return false
-        if (nx < x + w && x < nx + other.w && ny < y + h && y < ny + other.h) return false
-        if (cells.any { it !== cell && it !== other && it.hits(nx, ny, other.w, other.h) }) return false
-        if (apply) {
-            other.x = nx; other.y = ny
-            cell.x = x; cell.y = y
+        cells.forEach { addHolder(it) }
+        if (!isEditing && cells.isEmpty()) {
+            root.addView(text(17f, R.color.text_primary, true).apply {
+                text = "Giữ vào đây để thêm thẻ"
+                background = Glass.plain(base, GlassStyle.PANEL, 22f)
+                setPadding(dp(24), dp(16), dp(24), dp(16))
+            }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
         }
-        return true
+        showToolbar()
+        fill()
+        actions.loadWeather { renderWeather(it) }
     }
 
-    private inner class Drag(
-        private val cell: Cell, private val holder: View, private val resize: Boolean
-    ) : View.OnTouchListener {
+    /** Đổ dữ liệu đang có vào các thẻ vừa dựng. */
+    private fun fill() {
+        onTime()
+        onSpeed(actions.speed())
+        onMedia(actions.currentMedia())
+        renderNotices()
+        lastWeather?.let { renderWeather(it) }
+    }
+
+    // ---------------------------------------------------------------- Dựng từng thẻ
+
+    private inline fun <T> within(context: Context, block: () -> T): T {
+        val old = ctx
+        ctx = context
+        try {
+            return block()
+        } finally {
+            ctx = old
+        }
+    }
+
+    /** Vẽ thêm vào thẻ đã dựng trước đó, giữ đúng màu, cỡ và kiểu khung của thẻ ấy. */
+    private fun later(view: View, block: () -> Unit) {
+        val old = frameless
+        frameless = view.tag == true
+        within(view.context, block)
+        frameless = old
+    }
+
+    /** Màu chữ theo nền phía sau thẻ, trừ khi người dùng tự chọn. */
+    private fun wantsNight(cell: Cell): Boolean = when (cell.tone) {
+        "l" -> true
+        "d" -> false
+        else -> if (cell.framed) !prefs.lightTheme else {
+            val at = IntArray(2)
+            container.getLocationInWindow(at)
+            val p = params(cell)
+            Glass.brightness(
+                at[0] + p.leftMargin, at[1] + p.topMargin,
+                at[0] + p.leftMargin + p.width, at[1] + p.topMargin + p.height
+            ) < 0.56f
+        }
+    }
+
+    private fun contextFor(night: Boolean, scale: Int): Context {
+        val now = base.resources.configuration
+        val config = Configuration()
+        config.uiMode = (now.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+            (if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
+        config.densityDpi = (now.densityDpi * scale / 100f).roundToInt()
+        return ContextThemeWrapper(base, R.style.Theme_MayLauncher).apply { applyOverrideConfiguration(config) }
+    }
+
+    private fun params(cell: Cell): FrameLayout.LayoutParams {
+        val cw = gridW / COLS.toFloat()
+        val ch = gridH / ROWS.toFloat()
+        val left = (cell.x * cw).roundToInt()
+        val top = (cell.y * ch).roundToInt()
+        return FrameLayout.LayoutParams(
+            ((cell.x + cell.w) * cw).roundToInt() - left, ((cell.y + cell.h) * ch).roundToInt() - top
+        ).apply {
+            leftMargin = left
+            topMargin = top
+        }
+    }
+
+    private fun contentOf(cell: Cell): View {
+        val night = wantsNight(cell)
+        frameless = !cell.framed
+        val view = within(contextFor(night, cell.scale)) {
+            val id = cell.widgetId
+            val builtIn = Card.values().firstOrNull { it.id == cell.key }
+            when {
+                builtIn != null -> build(builtIn)
+                id != null -> widgetCard(cell, id)
+                cell.key == "text" -> textCard(cell)
+                cell.key == "app" -> appCard(cell)
+                else -> imageCard(cell)
+            }
+        }
+        frameless = false
+        return view
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addHolder(cell: Cell) {
+        val root = board ?: return
+        val holder = FrameLayout(base)
+        val content = contentOf(cell)
+        holder.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (isEditing) {
+            val cover = View(base)
+            cover.background = outline(cell === selected)
+            cover.setOnTouchListener(Drag(cell, resize = false))
+            holder.addView(cover, FrameLayout.LayoutParams(MATCH, MATCH))
+            if (cell === selected) {
+                val handle = ImageView(base)
+                handle.setImageResource(R.drawable.ic_resize)
+                handle.imageTintList = ColorStateList.valueOf(Color.WHITE)
+                handle.setPadding(dp(11), dp(11), dp(11), dp(11))
+                handle.background = Glass.button(base, active = true, radiusDp = 16f)
+                handle.setOnTouchListener(Drag(cell, resize = true))
+                holder.addView(handle, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.BOTTOM or Gravity.END))
+            }
+        } else {
+            content.setOnLongClickListener {
+                setEditing(true)
+                true
+            }
+        }
+        holders[cell] = holder
+        root.addView(holder, params(cell))
+    }
+
+    /** Dựng lại đúng một thẻ, giữ nguyên thứ tự lớp. */
+    private fun refreshCell(cell: Cell) {
+        val root = board ?: return
+        val old = holders[cell] ?: return
+        val index = root.indexOfChild(old)
+        root.removeView(old)
+        addHolder(cell)
+        val fresh = holders[cell] ?: return
+        root.removeView(fresh)
+        root.addView(fresh, index.coerceIn(0, root.childCount), params(cell))
+        fill()
+    }
+
+    // ---------------------------------------------------------------- Sắp xếp
+
+    private fun select(cell: Cell?) {
+        val old = selected
+        if (old === cell) return
+        selected = cell
+        if (old != null) refreshCell(old)
+        if (cell != null) refreshCell(cell)
+        showToolbar()
+    }
+
+    private inner class Drag(private val cell: Cell, private val resize: Boolean) : View.OnTouchListener {
+        private val slop = ViewConfiguration.get(base).scaledTouchSlop
         private var startX = 0f
         private var startY = 0f
-        private var target = intArrayOf(0, 0, 0, 0)
-        private var ok = true
+        private var from = intArrayOf(0, 0)
+        private var moved = false
 
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = event.rawX
                     startY = event.rawY
-                    target = intArrayOf(cell.x, cell.y, cell.w, cell.h)
-                    ok = true
-                    ghost?.bringToFront()
-                    holder.bringToFront()
+                    from = if (resize) intArrayOf(cell.w, cell.h) else intArrayOf(cell.x, cell.y)
+                    moved = false
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - startX
                     val dy = event.rawY - startY
+                    if (!moved && abs(dx) < slop && abs(dy) < slop) return true
+                    moved = true
+                    val sx = (dx * COLS / gridW).roundToInt()
+                    val sy = (dy * ROWS / gridH).roundToInt()
                     if (resize) {
-                        target[2] = (cell.w + dx / cellW()).roundToInt().coerceIn(2, COLS - cell.x)
-                        target[3] = (cell.h + dy / cellH()).roundToInt().coerceIn(2, ROWS - cell.y)
+                        cell.w = (from[0] + sx).coerceIn(4, COLS - cell.x)
+                        cell.h = (from[1] + sy).coerceIn(3, ROWS - cell.y)
                     } else {
-                        holder.translationX = dx
-                        holder.translationY = dy
-                        target[0] = (cell.x + dx / cellW()).roundToInt().coerceIn(0, COLS - cell.w)
-                        target[1] = (cell.y + dy / cellH()).roundToInt().coerceIn(0, ROWS - cell.h)
+                        cell.x = (from[0] + sx).coerceIn(0, COLS - cell.w)
+                        cell.y = (from[1] + sy).coerceIn(0, ROWS - cell.h)
                     }
-                    ok = tryMove(cell, target[0], target[1], target[2], target[3], apply = false)
-                    showGhost()
+                    holders[cell]?.layoutParams = params(cell)
+                    if (cell.framed) (holders[cell]?.getChildAt(0))?.invalidate()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    ghost?.visibility = View.GONE
-                    holder.translationX = 0f
-                    holder.translationY = 0f
-                    if (ok && event.actionMasked == MotionEvent.ACTION_UP) {
-                        tryMove(cell, target[0], target[1], target[2], target[3], apply = true)
-                        save()
-                        holders.forEach { (c, h) -> h.layoutParams = params(c.x, c.y, c.w, c.h) }
-                    }
-                    // Vị trí đổi nên phần kính nhoè phải vẽ lại cho khớp ảnh nền
-                    holders.values.forEach { h ->
-                        val content = (h as ViewGroup).getChildAt(0)
-                        h.post { content.invalidate() }
+                    val changed = moved
+                    // Dựng lại sau khi xong lượt chạm, vì view đang nhận chạm sẽ bị thay
+                    container.post {
+                        if (!isEditing) return@post
+                        if (changed) save()
+                        if (selected !== cell) select(cell) else if (changed) {
+                            refreshCell(cell)
+                            showToolbar()
+                        }
                     }
                 }
             }
             return true
         }
+    }
 
-        private fun showGhost() {
-            val mark = ghost ?: return
-            mark.background = outline(if (ok) 0x5534C759 else 0x55FF3B30, 3)
-            mark.layoutParams = params(target[0], target[1], target[2], target[3])
-            mark.visibility = View.VISIBLE
+    private fun outline(strong: Boolean) = GradientDrawable().apply {
+        cornerRadius = dp(18).toFloat()
+        setColor(if (strong) Color.argb(28, 255, 255, 255) else Color.TRANSPARENT)
+        if (strong) setStroke(dp(3), Color.WHITE)
+        else setStroke(dp(1), Color.argb(170, 255, 255, 255), dp(6).toFloat(), dp(5).toFloat())
+    }
+
+    private fun showToolbar() {
+        val root = board ?: return
+        toolbar?.let { root.removeView(it) }
+        toolbar = null
+        if (!isEditing) return
+        val bar = LinearLayout(base)
+        bar.setPadding(dp(8), dp(8), 0, dp(8))
+        fun button(label: String, active: Boolean = false, onClick: () -> Unit) {
+            val view = text(15f, if (active) R.color.on_accent else R.color.text_primary, true)
+            view.text = label
+            view.gravity = Gravity.CENTER
+            view.setPadding(dp(18), 0, dp(18), 0)
+            view.background = Glass.button(base, active, 20f)
+            view.setOnClickListener { onClick() }
+            bar.addView(view, LinearLayout.LayoutParams(WRAP, dp(48)).apply { marginEnd = dp(8) })
         }
+        val cell = selected
+        if (cell == null) {
+            button("Thêm") { showPicker() }
+            button("Hình nền") { actions.openWallpaperSettings() }
+        } else {
+            val picture = cell.key == "image" || cell.key == "car"
+            button(if (cell.framed) "Bỏ khung" else "Thêm khung") { change(cell) { framed = !framed } }
+            if (!picture && cell.widgetId == null) {
+                val name = when (cell.tone) {
+                    "l" -> "Chữ trắng"
+                    "d" -> "Chữ đen"
+                    else -> "Chữ tự động"
+                }
+                button(name) { change(cell) { tone = if (tone == "a") "l" else if (tone == "l") "d" else "a" } }
+                button("A−") { change(cell) { scale = (scale - 10).coerceAtLeast(50) } }
+                button("A+") { change(cell) { scale = (scale + 10).coerceAtMost(250) } }
+            }
+            if (cell.key == "text") button("Sửa chữ") { askText(cell.data) { value -> change(cell) { data = value } } }
+            if (cell.key == "car") button("Đổi màu") { change(cell) { data = CARS[(CARS.indexOf(data) + 1) % CARS.size] } }
+            button("Lên trên") {
+                cells.remove(cell)
+                cells.add(cell)
+                save()
+                rebuild()
+            }
+            button("Gỡ") { remove(cell) }
+        }
+        button("Xong", active = true) { setEditing(false) }
+
+        val frame = HorizontalScrollView(base)
+        frame.isHorizontalScrollBarEnabled = false
+        frame.background = Glass.plain(base, GlassStyle.PANEL, 26f)
+        frame.clipToOutline = true
+        frame.addView(bar)
+        // Thẻ đang chọn nằm phía dưới thì đưa thanh lên trên cho khỏi che
+        val low = cell != null && cell.y + cell.h > ROWS * 3 / 4
+        val gravity = (if (low) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL
+        root.addView(frame, FrameLayout.LayoutParams(WRAP, WRAP, gravity).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(12)
+        })
+        toolbar = frame
     }
 
-    private fun outline(fill: Int, strokeDp: Int) = GradientDrawable().apply {
-        cornerRadius = dp(22).toFloat()
-        setColor(fill)
-        setStroke(dp(strokeDp), Color.WHITE)
+    private fun change(cell: Cell, edit: Cell.() -> Unit) {
+        cell.edit()
+        save()
+        refreshCell(cell)
+        showToolbar()
     }
 
-    fun close() {
-        MayNotificationListenerService.listeners.remove(noticeListener)
-        container.removeCallbacks(noticeRunnable)
-        container.visibility = View.GONE
-        container.removeAllViews()
-        holders.clear()
-        grid = null
-        ghost = null
-        isEditing = false
-        forgetViews()
+    private fun remove(cell: Cell) {
+        cells.remove(cell)
+        selected = null
+        save()
+        cell.widgetId?.let { actions.deleteWidget(it) }
+        if (cell.key == "image") CardImages.delete(base, cell.data)
+        rebuild()
     }
 
-    private fun forgetViews() {
-        clock = null; solar = null; lunar = null; speed = null
-        art = null; song = null; artist = null; play = null
-        weatherBox = null; notices = null
+    private fun save() {
+        prefs.dashLayout = cells.joinToString(";") { it.encode() }.ifEmpty { "-" }
+        actions.onDashboardLayoutChanged()
+    }
+
+    // ---------------------------------------------------------------- Thêm thẻ
+
+    private fun showPicker() {
+        val mine = "May Launcher"
+        val entries = ArrayList<WidgetPicker.Entry>()
+        for (card in Card.values()) {
+            if (cells.any { it.key == card.id }) continue
+            val shot = snapshot(card)
+            entries.add(WidgetPicker.Entry(card.label, mine, null, { shot }) { add(Cell(card.id, 0, 0, card.w, card.h)) })
+        }
+        // Chụp hình xem trước đã dựng các thẻ tạm nên phải nối lại dữ liệu với thẻ thật
+        entries.add(WidgetPicker.Entry("Xe của tôi", mine, null, { ContextCompat.getDrawable(it, R.drawable.car_blue) }) {
+            add(Cell("car", 0, 0, 24, 13, data = "blue"))
+        })
+        entries.add(WidgetPicker.Entry("Ảnh từ máy", "Ảnh xe, logo, ảnh gia đình...", null, { icon(R.drawable.ic_image) }) {
+            actions.pickCardImage()
+        })
+        entries.add(WidgetPicker.Entry("Dòng chữ", "Tên, câu yêu thích", null, { textSample() }) {
+            askText("") { value -> add(Cell("text", 0, 0, 20, 6, data = value)) }
+        })
+        entries.add(WidgetPicker.Entry("Lối tắt ứng dụng", mine, null, { icon(R.drawable.ic_dock_apps) }) {
+            actions.pickAppFor { pkg -> add(Cell("app", 0, 0, 6, 7, data = pkg)) }
+        })
+        for ((info, appName) in actions.widgetProviders()) {
+            val label = info.loadLabel(base.packageManager).orEmpty()
+            entries.add(WidgetPicker.Entry(label, appName, info, { c ->
+                info.loadPreviewImage(c, 0) ?: info.loadIcon(c, c.resources.displayMetrics.densityDpi)
+            }) { actions.addWidget(info) })
+        }
+        picker.open(entries)
+    }
+
+    private fun icon(res: Int): Drawable? = ContextCompat.getDrawable(contextFor(true, 150), res)
+
+    private fun textSample(): Drawable = draw(dp(220), dp(90)) { canvas ->
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.WHITE
+        paint.textSize = dp(34).toFloat()
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        canvas.drawText("Chữ của bạn", canvas.width / 2f, canvas.height * 0.62f, paint)
+    }
+
+    private fun draw(w: Int, h: Int, block: (Canvas) -> Unit): Drawable {
+        val bmp = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        block(Canvas(bmp))
+        return BitmapDrawable(base.resources, bmp)
+    }
+
+    /** Hình xem trước là chính thẻ đó với dữ liệu đang có. */
+    private fun snapshot(card: Card): Drawable? = runCatching {
+        val w = gridW * card.w / COLS
+        val h = gridH * card.h / ROWS
+        frameless = true
+        val view = within(contextFor(true, 100)) { build(card) }
+        frameless = false
+        fill()
+        if (card == Card.WEATHER && lastWeather == null) renderWeather(null)
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+        )
+        view.layout(0, 0, w, h)
+        val shot = draw(w / 2, h / 2) { canvas ->
+            canvas.scale(0.5f, 0.5f)
+            view.draw(canvas)
+        }
+        shot
+    }.getOrNull().also { frameless = false }
+
+    private fun add(cell: Cell) {
+        placeFree(cell)
+        cells.add(cell)
+        save()
+        selected = if (isEditing) cell else null
+        rebuild()
+    }
+
+    /** Tìm chỗ trống trước; màn đã kín thì đặt giữa, người dùng tự kéo. */
+    private fun placeFree(cell: Cell) {
+        for (y in 0..ROWS - cell.h) {
+            for (x in 0..COLS - cell.w) {
+                if (cells.none { it.hits(x, y, cell.w, cell.h) }) {
+                    cell.x = x
+                    cell.y = y
+                    return
+                }
+            }
+        }
+        cell.x = (COLS - cell.w) / 2
+        cell.y = (ROWS - cell.h) / 2
+    }
+
+    fun addWidgetId(id: Int) = addFromOutside(Cell("w$id", 0, 0, 16, 11))
+
+    fun addImage(name: String) = addFromOutside(Cell("image", 0, 0, 22, 14, data = name))
+
+    private fun addFromOutside(cell: Cell) {
+        if (!isOpen) {
+            cells.clear()
+            cells.addAll(load(prefs))
+        }
+        add(cell)
+    }
+
+    private fun askText(current: String, onDone: (String) -> Unit) {
+        val input = EditText(base)
+        input.setText(current)
+        input.hint = "Nhập chữ"
+        val box = FrameLayout(base)
+        box.setPadding(dp(24), dp(8), dp(24), 0)
+        box.addView(input)
+        AlertDialog.Builder(base)
+            .setTitle("Dòng chữ")
+            .setView(box)
+            .setNegativeButton("Huỷ", null)
+            .setPositiveButton("Xong") { _, _ ->
+                val value = input.text.toString().trim()
+                if (value.isNotEmpty()) onDone(value)
+            }
+            .show()
     }
 
     // ---------------------------------------------------------------- Cập nhật
@@ -424,9 +653,10 @@ class Dashboard(
     }
 
     fun onMedia(info: MediaInfo?) {
-        song?.text = info?.title ?: ctx.getString(R.string.no_media_playing)
+        song?.text = info?.title ?: base.getString(R.string.no_media_playing)
         artist?.text = info?.artist.orEmpty()
-        if (info?.albumArt != null) art?.setImageBitmap(info.albumArt) else art?.setImageResource(R.drawable.ic_music)
+        val cover = info?.albumArt
+        if (cover != null) art?.setImageBitmap(cover) else art?.setImageResource(R.drawable.ic_music)
         play?.setImageResource(if (info?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play)
     }
 
@@ -434,13 +664,15 @@ class Dashboard(
         if (weatherBox != null) actions.loadWeather { renderWeather(it) }
     }
 
-    // ---------------------------------------------------------------- Các thẻ
+    // ---------------------------------------------------------------- Nội dung thẻ
 
     private fun build(kind: Card): View = when (kind) {
         Card.CLOCK -> clockCard()
+        Card.SPEED -> speedCard()
         Card.WEATHER -> card().also {
             it.gravity = Gravity.CENTER_VERTICAL
             it.setOnClickListener { actions.chooseWeatherPlace() }
+            it.tag = frameless
             weatherBox = it
         }
         Card.CALENDAR -> card().also {
@@ -450,8 +682,8 @@ class Dashboard(
         }
         Card.MUSIC -> musicCard()
         Card.NOTIFICATIONS -> card().also {
-            it.setPadding(dp(12), dp(12), dp(12), dp(12))
             val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            list.tag = frameless
             notices = list
             it.addView(ScrollView(ctx).apply {
                 isVerticalScrollBarEnabled = false
@@ -466,43 +698,116 @@ class Dashboard(
     private fun card(): LinearLayout {
         val view = LinearLayout(ctx)
         view.orientation = LinearLayout.VERTICAL
-        view.background = Glass.surface(view, GlassStyle.CARD, 22f)
-        view.setPadding(dp(18), dp(14), dp(18), dp(14))
-        view.clipToOutline = true
+        if (frameless) {
+            view.setPadding(dp(8), dp(6), dp(8), dp(6))
+        } else {
+            view.background = Glass.surface(view, GlassStyle.CARD, 22f)
+            view.setPadding(dp(18), dp(14), dp(18), dp(14))
+            view.clipToOutline = true
+        }
         return view
     }
 
     private fun clockCard(): View {
         val box = card()
         box.gravity = Gravity.CENTER_VERTICAL
-        val row = LinearLayout(ctx)
-        row.gravity = Gravity.CENTER_VERTICAL
-        val left = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val time = text(56f, R.color.text_primary, false)
+        val time = text(72f, R.color.text_primary, false)
         time.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
         time.includeFontPadding = false
-        val day = text(15f, R.color.text_secondary, false)
-        val moon = text(14f, R.color.accent_cyan, false)
+        time.maxLines = 1
+        val day = text(18f, R.color.text_primary, false)
+        val moon = text(16f, R.color.accent_cyan, false)
         clock = time
         solar = day
         lunar = moon
-        left.addView(time)
-        left.addView(day)
-        left.addView(moon)
-        left.setOnClickListener { actions.openCalendar(left) }
-        row.addView(left, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val right = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val kmh = text(52f, R.color.text_primary, false)
+        box.addView(time)
+        box.addView(day)
+        box.addView(moon)
+        box.setOnClickListener { actions.openCalendar(box) }
+        return box
+    }
+
+    private fun speedCard(): View {
+        val box = card()
+        box.gravity = Gravity.CENTER
+        val kmh = text(72f, R.color.text_primary, false)
         kmh.typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
         kmh.includeFontPadding = false
         speed = kmh
-        right.addView(kmh)
-        right.addView(text(14f, R.color.text_secondary, true).apply { text = "km/h" })
-        row.addView(right)
-        box.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(kmh, LinearLayout.LayoutParams(WRAP, WRAP))
+        box.addView(text(16f, R.color.text_secondary, true).apply { text = "km/h" }, LinearLayout.LayoutParams(WRAP, WRAP))
+        return box
+    }
+
+    private fun widgetCard(cell: Cell, id: Int): View {
+        val size = params(cell)
+        val pad = if (cell.framed) dp(8) else 0
+        val real = base.resources.displayMetrics.density
+        val view = actions.widgetView(
+            id, ((size.width - 2 * pad) / real).toInt(), ((size.height - 2 * pad) / real).toInt()
+        ) ?: return text(14f, R.color.text_secondary, false).apply {
+            text = "Widget không còn"
+            gravity = Gravity.CENTER
+        }
+        (view.parent as? ViewGroup)?.removeView(view)
+        val frame = card()
+        frame.setPadding(pad, pad, pad, pad)
+        frame.addView(view, LinearLayout.LayoutParams(MATCH, MATCH))
+        return frame
+    }
+
+    private fun textCard(cell: Cell): View {
+        val box = card()
+        box.gravity = Gravity.CENTER
+        val view = text(34f, R.color.text_primary, true)
+        view.text = cell.data
+        view.gravity = Gravity.CENTER
+        box.addView(view, LinearLayout.LayoutParams(MATCH, WRAP))
+        return box
+    }
+
+    private fun appCard(cell: Cell): View {
+        val box = card()
+        box.gravity = Gravity.CENTER
+        val pm = base.packageManager
+        val icon = ImageView(ctx)
+        val name = text(14f, R.color.text_primary, false)
+        name.maxLines = 1
+        name.gravity = Gravity.CENTER
+        runCatching {
+            icon.setImageDrawable(pm.getApplicationIcon(cell.data))
+            name.text = pm.getApplicationLabel(pm.getApplicationInfo(cell.data, 0))
+        }.onFailure { name.text = "Đã gỡ" }
+        box.addView(icon, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        box.addView(name, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+        box.setOnClickListener { actions.openApp(cell.data) }
+        return box
+    }
+
+    private fun imageCard(cell: Cell): View {
+        val box = card()
+        if (!cell.framed) box.setPadding(0, 0, 0, 0)
+        val image = ImageView(ctx)
+        image.scaleType = ImageView.ScaleType.FIT_CENTER
+        box.addView(image, LinearLayout.LayoutParams(MATCH, MATCH))
+        if (cell.key == "car") {
+            image.setImageResource(
+                when (cell.data) {
+                    "red" -> R.drawable.car_red
+                    "white" -> R.drawable.car_white
+                    "gray" -> R.drawable.car_gray
+                    else -> R.drawable.car_blue
+                }
+            )
+        } else {
+            val size = params(cell)
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    CardImages.load(base.applicationContext, cell.data, maxOf(size.width, size.height))
+                }
+                if (bmp != null) image.setImageBitmap(bmp)
+            }
+        }
         return box
     }
 
@@ -539,7 +844,12 @@ class Dashboard(
     }
 
     private fun renderWeather(now: WeatherNow?) {
+        lastWeather = now
         val box = weatherBox ?: return
+        later(box) { drawWeather(box, now) }
+    }
+
+    private fun drawWeather(box: LinearLayout, now: WeatherNow?) {
         box.removeAllViews()
         if (now == null) {
             box.addView(text(16f, R.color.text_primary, true).apply {
@@ -569,6 +879,10 @@ class Dashboard(
 
     private fun renderNotices() {
         val list = notices ?: return
+        later(list) { drawNotices(list) }
+    }
+
+    private fun drawNotices(list: LinearLayout) {
         list.removeAllViews()
         if (!actions.hasNotificationAccess()) {
             list.addView(text(15f, R.color.accent_cyan, true).apply {
@@ -638,6 +952,11 @@ class Dashboard(
         setTextColor(ContextCompat.getColor(ctx, color))
         ellipsize = android.text.TextUtils.TruncateAt.END
         if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        if (frameless) {
+            // Bóng nhẹ ngược màu để chữ không chìm vào ảnh nền
+            val shade = if (Glass.isNight(ctx)) Color.argb(120, 0, 0, 0) else Color.argb(130, 255, 255, 255)
+            setShadowLayer(5f * density, 0f, density, shade)
+        }
     }
 
     private fun dp(value: Int): Int = (value * density).toInt()
@@ -645,18 +964,36 @@ class Dashboard(
     companion object {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-        private const val COLS = 12
-        private const val ROWS = 8
+        private const val COLS = 48
+        private const val ROWS = 32
+        private val CARS = listOf("blue", "red", "white", "gray")
 
         private const val DEFAULT =
-            "clock,0,0,4,3;music,0,3,4,5;weather,4,0,4,3;notifications,4,3,4,5;calendar,8,0,4,5;tpms,8,5,4,3"
+            "clock,1,1,18,9,0,a,120,;speed,20,1,9,9,0,a,120,;weather,31,1,16,8,0,a,100,;" +
+                "car,3,10,27,13,0,a,100,blue;music,1,24,17,8,0,a,90,;tpms,31,19,16,13,0,a,90,"
 
-        private fun load(prefs: LauncherPrefs): List<Cell> =
-            prefs.dashLayout.ifBlank { DEFAULT }.split(";").mapNotNull { part ->
+        private fun load(prefs: LauncherPrefs): List<Cell> {
+            val out = ArrayList<Cell>()
+            for (part in prefs.dashLayout.ifBlank { DEFAULT }.split(";")) {
                 val p = part.split(",")
-                val n = p.drop(1).mapNotNull { it.toIntOrNull() }
-                if (p.size != 5 || n.size != 4) null else Cell(p[0], n[0], n[1], n[2], n[3])
+                val n = p.drop(1).take(4).mapNotNull { it.toIntOrNull() }
+                if (n.size != 4) continue
+                if (p.size == 5) {
+                    // Bố cục của bản 1.7 dùng lưới 12x8, và đồng hồ gộp chung với tốc độ
+                    val cell = Cell(p[0], n[0] * 4, n[1] * 4, n[2] * 4, n[3] * 4)
+                    if (cell.key == Card.CLOCK.id && cell.w >= 14) {
+                        out.add(Cell(Card.SPEED.id, cell.x + cell.w - 5, cell.y, 5, cell.h, scale = 70))
+                        cell.w -= 5
+                        cell.scale = 80
+                    }
+                    out.add(cell)
+                } else if (p.size >= 9) {
+                    val data = runCatching { URLDecoder.decode(p[8], "UTF-8") }.getOrDefault("")
+                    out.add(Cell(p[0], n[0], n[1], n[2], n[3], p[5] == "1", p[6], p[7].toIntOrNull() ?: 100, data))
+                }
             }
+            return out
+        }
 
         fun has(prefs: LauncherPrefs, card: Card): Boolean = load(prefs).any { it.key == card.id }
 

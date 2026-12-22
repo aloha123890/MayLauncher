@@ -52,3 +52,8 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - Dock tuỳ chỉnh (`ui/DockBar.kt`): nút cộng, kéo đổi chỗ, cuộn; dock đặt bên trái hoặc phía dưới.
 - Màn phụ dạng lưới 12x8: kéo thả, đổi cỡ, thêm/gỡ thẻ và widget.
 - Khung hẹp tự giảm DPI; tuỳ chọn ép mọi app co giãn.
+
+## 9. Thay đổi trong v1.8.0
+- Màn phụ đặt thẻ tự do, bỏ khung, chỉnh màu chữ và cỡ từng thẻ.
+- Bảng chọn widget có hình xem trước và ô tìm kiếm (`ui/WidgetPicker.kt`).
+- Thêm xe vẽ sẵn, ảnh từ máy, dòng chữ, lối tắt ứng dụng.
