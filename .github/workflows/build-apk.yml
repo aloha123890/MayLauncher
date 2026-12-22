@@ -20,7 +20,7 @@ jobs:
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git fetch --depth 1 origin "${GITHUB_REF_NAME:-main}"
           git checkout FETCH_HEAD
-          
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -33,13 +33,13 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Standard & System APKs
-        run: gradle assembleStandardDebug assembleSystemDebug --no-daemon
+        run: gradle assembleStandardRelease assembleSystemRelease --no-daemon
 
       - name: Re-sign System APK with AOSP Public Platform Testkey
         run: |
           mkdir -p out_apks signing_tmp
-          cp app/build/outputs/apk/standard/debug/app-standard-debug.apk out_apks/MayLauncher-standard.apk
-          cp app/build/outputs/apk/system/debug/app-system-debug.apk out_apks/MayLauncher-system-unsigned.apk
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk out_apks/MayLauncher-standard.apk
+          cp app/build/outputs/apk/system/release/app-system-release.apk out_apks/MayLauncher-system-unsigned.apk
 
           curl -fsSL https://raw.githubusercontent.com/aosp-mirror/platform_build/master/target/product/security/platform.pk8 -o signing_tmp/platform.pk8 || true
           curl -fsSL https://raw.githubusercontent.com/aosp-mirror/platform_build/master/target/product/security/platform.x509.pem -o signing_tmp/platform.x509.pem || true
@@ -55,8 +55,10 @@ jobs:
               --out out_apks/MayLauncher-system-platform.apk \
               out_apks/MayLauncher-system-aligned.apk
             rm -f out_apks/MayLauncher-system-unsigned.apk out_apks/MayLauncher-system-aligned.apk
+            echo "Signed MayLauncher-system-platform.apk with AOSP platform key."
           else
             mv out_apks/MayLauncher-system-unsigned.apk out_apks/MayLauncher-system-debug.apk
+            echo "Warning: Could not fetch AOSP platform keys; keeping debug-signed system APK."
           fi
 
       - name: Generate SHA-256
