@@ -94,16 +94,24 @@ class LauncherPrefs(context: Context) {
         get() = sp.getInt("ui_glass_depth", 52).coerceIn(20, 90)
         set(value) = sp.edit().putInt("ui_glass_depth", value).apply()
 
-    /** Các thẻ hiện trên màn phụ. */
-    var dashCards: Set<String>
-        get() = (sp.getString("dash_cards", null) ?: "clock,weather,calendar,music,notifications,tpms")
-            .split(",").filter { it.isNotBlank() }.toSet()
-        set(value) = sp.edit().putString("dash_cards", value.joinToString(",")).apply()
+    /** Màn phụ: "mã,x,y,rộng,cao" cách nhau bằng dấu chấm phẩy. Rỗng: dùng mặc định. "-": không có thẻ nào. */
+    var dashLayout: String
+        get() = sp.getString("dash_layout", "") ?: ""
+        set(value) = sp.edit().putString("dash_layout", value).apply()
 
-    /** Mã các widget Android người dùng đã thêm. */
-    var dashWidgets: List<Int>
-        get() = (sp.getString("dash_widgets", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }
-        set(value) = sp.edit().putString("dash_widgets", value.joinToString(",")).apply()
+    var dockItems: List<String>
+        get() = (sp.getString("dock_items", null) ?: "map,music,car,apps,layout,screen,controls,settings")
+            .split(",").filter { it.isNotBlank() }
+        set(value) = sp.edit().putString("dock_items", value.joinToString(",")).apply()
+
+    var dockAtBottom: Boolean
+        get() = sp.getBoolean("dock_bottom", false)
+        set(value) = sp.edit().putBoolean("dock_bottom", value).apply()
+
+    /** Khung hẹp thì tự giảm DPI để app vẫn đủ chỗ bày nội dung. */
+    var autoFitDpi: Boolean
+        get() = sp.getBoolean("pip_auto_fit", true)
+        set(value) = sp.edit().putBoolean("pip_auto_fit", value).apply()
 
     var tpmsUnit: String
         get() = sp.getString("tpms_unit", "bar") ?: "bar"

@@ -42,9 +42,10 @@ class SettingsPanel(
         fun pickWallpaperImage()
         fun onDashboardChanged()
         fun chooseWeatherPlace()
-        fun addWidget()
-        fun widgetName(id: Int): String
-        fun removeWidget(id: Int)
+        fun arrangeDashboard()
+        fun onDockMoved()
+        fun isForceResizeOn(): Boolean?
+        fun setForceResize(on: Boolean)
         fun tpmsReport(): String
         fun loadWallpaperThumb(id: String, onReady: (Bitmap) -> Unit)
         fun onPerformanceChanged()
@@ -116,6 +117,10 @@ class SettingsPanel(
         choice(p, "Độ đậm của kính", null, Glass.depthOptions, { prefs.glassDepth }) {
             prefs.glassDepth = it
             actions.onAppearanceChanged()
+        }
+        choice(p, "Vị trí thanh dock", null, listOf(false to "Bên trái", true to "Phía dưới"), { prefs.dockAtBottom }) {
+            prefs.dockAtBottom = it
+            actions.onDockMoved()
         }
         toggle(p, "Đồng hồ 24 giờ", null, prefs.use24Hour) {
             prefs.use24Hour = it
@@ -189,22 +194,22 @@ class SettingsPanel(
             prefs.lockPipOrientation = it
             actions.onPipPrefsChanged()
         }
+        toggle(p, "Tự thu nhỏ nội dung khi khung hẹp", null, prefs.autoFitDpi) {
+            prefs.autoFitDpi = it
+            actions.onPipPrefsChanged()
+        }
+        actions.isForceResizeOn()?.let { on ->
+            toggle(p, "Ép mọi ứng dụng co giãn theo khung", "Cần khởi động lại máy để có hiệu lực", on) {
+                actions.setForceResize(it)
+            }
+        }
         toggle(p, "Mở lại ứng dụng khi khởi động", null, prefs.autoRestorePip) {
             prefs.autoRestorePip = it
         }
     }
 
     private fun screen(p: LinearLayout) {
-        for (card in Dashboard.Card.values()) {
-            toggle(p, card.label, null, card.id in prefs.dashCards) { on ->
-                prefs.dashCards = if (on) prefs.dashCards + card.id else prefs.dashCards - card.id
-                actions.onDashboardChanged()
-            }
-        }
-        for (id in prefs.dashWidgets) {
-            action(p, actions.widgetName(id), "Widget", "Gỡ") { actions.removeWidget(id) }
-        }
-        action(p, "Thêm widget khác", null, "Chọn") { actions.addWidget() }
+        action(p, "Sắp xếp màn phụ", "Thêm, gỡ, kéo đổi chỗ và đổi cỡ thẻ", "Mở") { actions.arrangeDashboard() }
         action(p, "Nơi xem thời tiết", prefs.weatherPlace.substringAfterLast(";").ifBlank { "Theo vị trí xe" }, "Đổi") {
             actions.chooseWeatherPlace()
         }

@@ -18,9 +18,11 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +34,7 @@ import android.widget.SeekBar
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
@@ -88,6 +91,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     private lateinit var controlCenter: ControlCenter
     private lateinit var calendarPopup: CalendarPopup
     private lateinit var dashboard: Dashboard
+    private lateinit var dockBar: DockBar
     private val tpms by lazy { TpmsHub(applicationContext) }
     private val weather by lazy { WeatherSource(applicationContext, prefs) }
     private val widgetHost by lazy { AppWidgetHost(applicationContext, WIDGET_HOST_ID) }
@@ -106,6 +110,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         override fun onReceive(context: Context, intent: Intent) {
             appListStale = true
             iconLoader.clear()
+            dockBar.refresh()
             if (binding.appDrawerOverlay.visibility == View.VISIBLE) loadInstalledApps()
         }
     }
@@ -150,6 +155,14 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             }
         }
         dashboard = Dashboard(binding.dashboardOverlay, prefs, tpms, this)
+        dockBar = DockBar(
+            binding.rvDock, prefs,
+            icons = { iconLoader },
+            onClick = { onDockClick(it) },
+            onOptions = { showDockOptions(it) },
+            onAdd = { showDockAdd() }
+        )
+        applyDockPosition()
         applyColumnTpms()
         controlCenter = ControlCenter(
             binding.controlOverlay,
@@ -169,7 +182,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         setupImmersiveMode()
         setupMultiPipSlots()
         setupWorkspaceDividers()
-        setupDock()
         setupMediaWidget()
         setupGpsTracker()
         setupAppDrawer()
@@ -204,7 +216,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     override fun onStart() {
         super.onStart()
-        if (prefs.dashWidgets.isNotEmpty()) runCatching { widgetHost.startListening() }
+        if (Dashboard.hasWidgets(prefs)) runCatching { widgetHost.startListening() }
         // Đầu thu lốp là phần phụ: có lỗi cũng không được làm hỏng launcher
         runCatching { updateTpmsPower() }.onFailure { Log.w("MayLauncher", "TPMS start failed", it) }
         dashboard.refreshWeather()
@@ -266,7 +278,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             return
         }
         if (dashboard.isOpen) {
-            closeDashboard()
+            if (dashboard.isEditing) dashboard.setEditing(false) else closeDashboard()
             return
         }
         // Phím Back vừa gửi vào khung có thể dội ngược lại launcher trên Android 9
@@ -297,19 +309,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         binding.cardMedia.background = Glass.surface(binding.cardMedia, GlassStyle.CARD, 22f)
         binding.appDrawerOverlay.background = Glass.surface(binding.appDrawerOverlay, GlassStyle.PANEL, 28f)
         binding.tvResizeHud.background = Glass.surface(binding.tvResizeHud, GlassStyle.PANEL, 24f)
-        val dockColors = listOf(
-            binding.btnDockMap to (0xFF34C77B.toInt() to 0xFF0E9A57.toInt()),
-            binding.btnDockMusic to (0xFFFF5C7C.toInt() to 0xFFE8274F.toInt()),
-            binding.btnDockCar to (0xFFFF9A4D.toInt() to 0xFFF0652B.toInt()),
-            binding.btnDockApps to (0xFF34435C.toInt() to 0xFF1C2739.toInt()),
-            binding.btnDockPipConfig to (0xFF8F6BFF.toInt() to 0xFF6440E0.toInt()),
-            binding.btnDockScreen to (0xFF4AA3FF.toInt() to 0xFF1F6FE5.toInt()),
-            binding.btnDockControls to (0xFF2CC5D2.toInt() to 0xFF0F93A8.toInt()),
-            binding.btnDockSettings to (0xFF64748C.toInt() to 0xFF3E4B60.toInt())
-        )
-        for ((button, colors) in dockColors) {
-            button.background = Glass.colored(this, colors.first, colors.second)
-        }
+        dockBar.refresh()
         binding.btnCloseDrawer.background = Glass.button(this)
         binding.btnMediaPrev.background = Glass.button(this, radiusDp = 26f)
         binding.btnMediaNext.background = Glass.button(this, radiusDp = 26f)
@@ -326,6 +326,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             slot.btnPipFullscreen.background = Glass.button(this, radiusDp = 14f)
             slot.btnPipExitFull.background = Glass.plain(this, GlassStyle.PANEL, 24f)
             slot.pipCorners.frame = slot.root
+            slot.pipCorners.backdrop = binding.rootContainer
             slot.pipCorners.invalidate()
         }
         // Các ô app tạo lại với kính mới
@@ -440,6 +441,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             host.setOrientationLock(lockOrient)
             host.setRenderScale(perf.renderScale)
             host.pauseWhenHidden = prefs.suspendWhenHidden
+            host.autoFit = prefs.autoFitDpi
             pipHosts[slot] = host
 
             slotBinding.tvPipAppName.setOnClickListener {
@@ -858,51 +860,150 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
-    private fun setupDock() {
-        binding.btnDockControls.setOnClickListener { controlCenter.toggle() }
-        binding.btnDockScreen.setOnClickListener {
-            val covered = binding.appDrawerOverlay.visibility == View.VISIBLE || settingsPanel.isOpen
+    // ---------------------------------------------------------------- Dock
+
+    private fun onDockClick(item: String) {
+        if (item.startsWith(DockBar.APP)) {
             closeAppDrawer()
-            settingsPanel.close()
-            if (!dashboard.isOpen) openDashboard() else if (!covered) closeDashboard()
+            openApp(item.removePrefix(DockBar.APP))
+            return
         }
-        binding.btnDockMap.setOnClickListener {
-            closeAppDrawer()
-            settingsPanel.close()
-            openInPip(slotOrder[0], prefs.mapPackage)
-        }
-        binding.btnDockMusic.setOnClickListener {
-            openApp(prefs.musicPackage)
-        }
-        binding.btnDockCar.setOnClickListener {
-            val carPkg = prefs.carInfoPackage
-            if (carPkg.isNotBlank()) {
-                openApp(carPkg)
-            } else {
-                Toast.makeText(
-                    this,
-                    "Vào Cài đặt, mục Nút trên Dock để chọn ứng dụng cho nút Xe",
-                    Toast.LENGTH_LONG
-                ).show()
-                showAppDrawer(pickSlot = null)
-            }
-        }
-        binding.btnDockApps.setOnClickListener {
-            if (binding.appDrawerOverlay.visibility == View.VISIBLE) {
+        when (DockButton.of(item)) {
+            DockButton.MAP -> {
                 closeAppDrawer()
-            } else {
-                showAppDrawer(pickSlot = null)
+                openApp(prefs.mapPackage)
             }
+            DockButton.MUSIC -> {
+                closeAppDrawer()
+                openApp(prefs.musicPackage)
+            }
+            DockButton.CAR -> {
+                closeAppDrawer()
+                if (prefs.carInfoPackage.isNotBlank()) openApp(prefs.carInfoPackage) else chooseDockApp(DockButton.CAR)
+            }
+            DockButton.APPS ->
+                if (binding.appDrawerOverlay.visibility == View.VISIBLE) closeAppDrawer() else showAppDrawer(pickSlot = null)
+            DockButton.LAYOUT -> {
+                closeAppDrawer()
+                openPipLayout()
+            }
+            DockButton.SCREEN -> {
+                val covered = binding.appDrawerOverlay.visibility == View.VISIBLE || settingsPanel.isOpen
+                closeAppDrawer()
+                settingsPanel.close()
+                if (!dashboard.isOpen) openDashboard() else if (!covered) closeDashboard()
+            }
+            DockButton.CONTROLS -> controlCenter.toggle()
+            DockButton.SETTINGS -> {
+                closeAppDrawer()
+                if (settingsPanel.isOpen) settingsPanel.close() else settingsPanel.open()
+            }
+            null -> Unit
         }
-        binding.btnDockPipConfig.setOnClickListener {
-            closeAppDrawer()
-            settingsPanel.close()
-            closeDashboard()
-            showPipSettingsDialog()
+    }
+
+    /** Đổi ứng dụng cho nút Bản đồ, Nhạc hoặc Xe. */
+    private fun chooseDockApp(button: DockButton) {
+        showAppDrawer(pickSlot = null) { pkg ->
+            when (button) {
+                DockButton.MAP -> prefs.mapPackage = pkg
+                DockButton.MUSIC -> prefs.musicPackage = pkg
+                else -> prefs.carInfoPackage = pkg
+            }
+            openApp(pkg)
         }
-        binding.btnDockSettings.setOnClickListener {
-            closeAppDrawer()
-            if (settingsPanel.isOpen) settingsPanel.close() else settingsPanel.open()
+        binding.tvDrawerTitle.text = "Chọn ứng dụng cho nút ${button.label}"
+    }
+
+    private fun showDockOptions(item: String) {
+        val button = DockButton.of(item)
+        val options = ArrayList<Pair<String, () -> Unit>>()
+        if (button != null && button in listOf(DockButton.MAP, DockButton.MUSIC, DockButton.CAR)) {
+            options.add("Đổi ứng dụng" to { chooseDockApp(button) })
+        }
+        if (button == DockButton.SCREEN) options.add("Sắp xếp màn phụ" to { arrangeDashboard() })
+        // Giữ lại nút Cài đặt để luôn có đường vào chỉnh launcher
+        if (button != DockButton.SETTINGS) options.add("Gỡ khỏi dock" to { dockBar.remove(item) })
+        options.add(moveDockOption())
+        showOptions(button?.label ?: getAppLabelOrPackage(item.removePrefix(DockBar.APP)), options)
+    }
+
+    private fun showDockAdd() {
+        val options = ArrayList<Pair<String, () -> Unit>>()
+        options.add("Ứng dụng..." to {
+            showAppDrawer(pickSlot = null) { pkg -> dockBar.add(DockBar.APP + pkg) }
+            binding.tvDrawerTitle.text = "Chọn ứng dụng thêm vào dock"
+        })
+        for (button in DockButton.values()) {
+            if (!dockBar.contains(button.id)) options.add(button.label to { dockBar.add(button.id) })
+        }
+        options.add(moveDockOption())
+        showOptions("Thêm nút vào dock", options)
+    }
+
+    private fun moveDockOption(): Pair<String, () -> Unit> =
+        (if (prefs.dockAtBottom) "Chuyển dock sang trái" else "Chuyển dock xuống dưới") to {
+            prefs.dockAtBottom = !prefs.dockAtBottom
+            onDockMoved()
+        }
+
+    private fun showOptions(title: String, options: List<Pair<String, () -> Unit>>) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }
+            .show()
+    }
+
+    override fun onDockMoved() {
+        applyDockPosition()
+        // Đợi bố cục mới có kích thước rồi mới dựng lại màn phụ và kính
+        binding.workspaceContainer.postDelayed({
+            if (dashboard.isOpen) reopenDashboard()
+            redrawGlass()
+        }, 80L)
+    }
+
+    /** Dock đứng bên trái, hoặc nằm ngang phía dưới để khung app dùng trọn chiều ngang màn hình. */
+    private fun applyDockPosition() {
+        val bottom = prefs.dockAtBottom
+        val parent = ConstraintLayout.LayoutParams.PARENT_ID
+        val none = ConstraintLayout.LayoutParams.UNSET
+        val gap = dpToPx(8)
+
+        val dockLp = binding.leftDock.layoutParams as ConstraintLayout.LayoutParams
+        dockLp.width = if (bottom) 0 else dpToPx(76)
+        dockLp.height = if (bottom) dpToPx(76) else 0
+        dockLp.startToStart = parent
+        dockLp.endToEnd = if (bottom) parent else none
+        dockLp.topToTop = if (bottom) none else parent
+        dockLp.bottomToBottom = parent
+        binding.leftDock.layoutParams = dockLp
+        binding.leftDock.orientation = if (bottom) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        binding.leftDock.gravity = if (bottom) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
+        val long = dpToPx(10)
+        val short = dpToPx(4)
+        binding.leftDock.setPadding(
+            if (bottom) long else short, if (bottom) short else long,
+            if (bottom) long else short, if (bottom) short else long
+        )
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        binding.dockHolder.layoutParams =
+            if (bottom) LinearLayout.LayoutParams(0, match, 1f) else LinearLayout.LayoutParams(match, 0, 1f)
+        dockBar.setHorizontal(bottom)
+
+        for (view in listOf<View>(
+            binding.workspaceContainer, binding.dashboardOverlay, binding.appDrawerOverlay, binding.settingsOverlay
+        )) {
+            val lp = view.layoutParams as ConstraintLayout.LayoutParams
+            lp.startToStart = if (bottom) parent else none
+            lp.startToEnd = if (bottom) none else binding.leftDock.id
+            lp.bottomToBottom = if (bottom) none else parent
+            lp.bottomToTop = if (bottom) binding.leftDock.id else none
+            lp.marginStart = if (bottom) 0 else gap
+            lp.bottomMargin = if (bottom) gap else 0
+            lp.goneStartMargin = 0
+            lp.goneBottomMargin = 0
+            view.layoutParams = lp
         }
     }
 
@@ -1277,13 +1378,18 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     // ---------------------------------------------------------------- Màn phụ
 
-    private fun openDashboard() {
+    override fun arrangeDashboard() {
+        settingsPanel.close()
+        if (dashboard.isOpen) dashboard.setEditing(true) else openDashboard(edit = true)
+    }
+
+    private fun openDashboard(edit: Boolean = false) {
         val w = binding.workspaceContainer.width
         val h = binding.workspaceContainer.height
         if (w <= 0 || h <= 0) return
         pipHosts.values.forEach { it.setHidden(true) }
         binding.workspaceContainer.visibility = View.INVISIBLE
-        dashboard.open(w, h)
+        dashboard.open(w, h, edit)
     }
 
     private fun closeDashboard() {
@@ -1295,13 +1401,14 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     }
 
     private fun reopenDashboard() {
+        val editing = dashboard.isEditing
         dashboard.close()
-        dashboard.open(binding.workspaceContainer.width, binding.workspaceContainer.height)
+        dashboard.open(binding.workspaceContainer.width, binding.workspaceContainer.height, editing)
     }
 
     /** Chỉ mở cổng USB khi có chỗ hiện áp suất lốp. */
     private fun updateTpmsPower() {
-        if (prefs.tpmsInColumn || Dashboard.Card.TPMS.id in prefs.dashCards) tpms.start() else tpms.stop()
+        if (prefs.tpmsInColumn || Dashboard.has(prefs, Dashboard.Card.TPMS)) tpms.start() else tpms.stop()
     }
 
     private fun applyColumnTpms() {
@@ -1400,7 +1507,11 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     // Widget Android của các ứng dụng khác
 
-    override fun addWidget() {
+    override fun onDashboardLayoutChanged() {
+        runCatching { updateTpmsPower() }
+    }
+
+    override fun pickWidget() {
         val manager = AppWidgetManager.getInstance(this)
         val providers = runCatching { manager.installedProviders }.getOrDefault(emptyList())
             .map { it to "${getAppLabelOrPackage(it.provider.packageName)}: ${it.loadLabel(packageManager)}" }
@@ -1448,10 +1559,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     private fun saveWidget(id: Int) {
         pendingWidget = 0
-        prefs.dashWidgets = prefs.dashWidgets + id
         runCatching { widgetHost.startListening() }
-        settingsPanel.refresh()
-        onDashboardChanged()
+        if (!dashboard.addWidget(id)) deleteWidget(id)
     }
 
     private fun dropPendingWidget() {
@@ -1459,19 +1568,27 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         pendingWidget = 0
     }
 
-    override fun removeWidget(id: Int) {
-        prefs.dashWidgets = prefs.dashWidgets - id
+    override fun deleteWidget(id: Int) {
         runCatching { widgetHost.deleteAppWidgetId(id) }
-        settingsPanel.refresh()
-        onDashboardChanged()
     }
 
-    override fun widgetName(id: Int): String =
-        AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.loadLabel(packageManager) ?: "Widget đã gỡ"
-
-    override fun widgetView(id: Int): Pair<View, Int>? {
+    override fun widgetView(id: Int, widthDp: Int, heightDp: Int): View? = runCatching {
         val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(id) ?: return null
-        return runCatching { (widgetHost.createView(this, id, info) as View) to info.minHeight }.getOrNull()
+        val view = widgetHost.createView(this, id, info)
+        // Báo cỡ thật để widget tự chọn bố cục vừa ô
+        @Suppress("DEPRECATION")
+        view.updateAppWidgetSize(null, widthDp, heightDp, widthDp, heightDp)
+        view
+    }.getOrNull()
+
+    /** null: bản Standard không có quyền đổi mục này. */
+    override fun isForceResizeOn(): Boolean? {
+        if (Process.myUid() != Process.SYSTEM_UID) return null
+        return Settings.Global.getInt(contentResolver, FORCE_RESIZABLE, 0) == 1
+    }
+
+    override fun setForceResize(on: Boolean) {
+        runCatching { Settings.Global.putInt(contentResolver, FORCE_RESIZABLE, if (on) 1 else 0) }
     }
 
     // ---------------------------------------------------------------- SettingsPanel.Actions
@@ -1549,6 +1666,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         pipHosts.values.forEach {
             it.setOrientationLock(prefs.lockPipOrientation)
             it.pauseWhenHidden = prefs.suspendWhenHidden
+            it.autoFit = prefs.autoFitDpi
         }
     }
 
@@ -1644,5 +1762,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         private const val REQ_WIDGET_BIND = 1003
         private const val REQ_WIDGET_SETUP = 1004
         private const val WIDGET_HOST_ID = 1024
+        private const val FORCE_RESIZABLE = "force_resizable_activities"
     }
 }

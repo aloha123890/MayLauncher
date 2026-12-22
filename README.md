@@ -47,3 +47,8 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - Mở app thẳng vào khung; kho ứng dụng gọn, bỏ ô nền.
 - Màn phụ (`ui/Dashboard.kt`): đồng hồ, thời tiết, lịch, nhạc, thông báo, áp suất lốp và widget Android bất kỳ.
 - TPMS qua USB CH340 (`telemetry/TpmsHub.kt`). Thời tiết Open-Meteo: bản miễn phí chỉ dùng phi thương mại.
+
+## 8. Thay đổi trong v1.7.0
+- Dock tuỳ chỉnh (`ui/DockBar.kt`): nút cộng, kéo đổi chỗ, cuộn; dock đặt bên trái hoặc phía dưới.
+- Màn phụ dạng lưới 12x8: kéo thả, đổi cỡ, thêm/gỡ thẻ và widget.
+- Khung hẹp tự giảm DPI; tuỳ chọn ép mọi app co giãn.

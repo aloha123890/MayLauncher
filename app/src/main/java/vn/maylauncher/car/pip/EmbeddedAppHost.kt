@@ -81,6 +81,13 @@ class EmbeddedAppHost(
     /** Bật: app trong khung tạm dừng khi launcher bị che. Tắt: nhạc/video vẫn chạy nền. */
     var pauseWhenHidden = false
 
+    var autoFit = true
+        set(value) {
+            if (field == value) return
+            field = value
+            applyViewSize()
+        }
+
     private val resizeRunnable = Runnable { applyViewSize() }
     private val launchRunnable = Runnable { currentPackage?.let { launchIntoDisplay(it) } }
 
@@ -250,7 +257,14 @@ class EmbeddedAppHost(
 
     private fun scaled(px: Int): Int = ((px * renderScale).roundToInt() and 1.inv()).coerceAtLeast(2)
 
-    private fun scaledDpi(): Int = (requestedDpi * renderScale).roundToInt().coerceAtLeast(80)
+    /** Khung hẹp hơn [MIN_SHORT_DP] thì giảm DPI theo từng nấc 20 để app tự bày lại vừa khung. */
+    private fun fittedDpi(): Int {
+        val short = min(surfaceView.width, surfaceView.height)
+        if (!autoFit || short <= 0 || short * 160 / requestedDpi >= MIN_SHORT_DP) return requestedDpi
+        return (short * 160 / MIN_SHORT_DP / 20 * 20).coerceIn(min(120, requestedDpi), requestedDpi)
+    }
+
+    private fun scaledDpi(): Int = (fittedDpi() * renderScale).roundToInt().coerceAtLeast(80)
 
     private fun applyViewSize() {
         if (surfaceView.width <= 0 || surfaceView.height <= 0) return
@@ -495,6 +509,7 @@ class EmbeddedAppHost(
     companion object {
         private const val TAG = "EmbeddedAppHost"
         private const val RESIZE_DEBOUNCE_MS = 110L
+        private const val MIN_SHORT_DP = 360
         private const val FLAG_SUPPORTS_TOUCH = 1 shl 6
         private const val FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
         private const val FLAG_TRUSTED = 1 shl 10
