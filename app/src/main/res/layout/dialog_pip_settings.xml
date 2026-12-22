@@ -3,7 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/bg_surface_elevated"
+    android:background="@drawable/bg_dialog_glass"
     android:padding="22dp">
 
     <LinearLayout
@@ -122,7 +122,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:max="50"
-            android:progress="15" />
+            android:progress="30" />
 
         <!-- 3. Configure Apps & DPI for PiP 1, 2, 3 -->
         <TextView
@@ -357,7 +357,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:checked="true"
-            android:text="Chống xoay ngang (giữ YouTube/Video thẳng đứng khi ấn Fullscreen)"
+            android:text="Khoá xoay trong khung (từ Android 10)"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 

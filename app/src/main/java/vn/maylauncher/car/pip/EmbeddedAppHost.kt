@@ -24,14 +24,22 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import java.lang.reflect.Method
+import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
- * Multi-PiP VirtualDisplay host backed by TextureView.
- * Features:
- * 1) Locks VirtualDisplay orientation to ROTATION_0 via IWindowManager (prevents YouTube fullscreen sideways rotation).
- * 2) DisplayListener safety net counter-rotates TextureView + touch coordinates if an older ROM (Android 9) forces rotation.
- * 3) Supports zero-stutter live drag-resizing via setDragging(true/false) + syncSize().
+ * Chạy một ứng dụng thật trong VirtualDisplay, vẽ ra TextureView.
+ *
+ * Ba hệ toạ độ:
+ *  - view:    kích thước TextureView trên màn hình
+ *  - buffer:  kích thước VirtualDisplay (= view * renderScale)
+ *  - logical: kích thước app nhìn thấy (= buffer, hoặc buffer đảo chiều khi app xoay màn)
+ *
+ * VirtualDisplay được tạo KHÔNG kèm cờ ROTATES_WITH_CONTENT, nên khi app xoay màn hệ thống tự
+ * giữ hình thẳng và thêm viền đen. Vì vậy không được xoay TextureView lần nữa;
+ * chỉ cần quy đổi toạ độ chạm qua phần viền đó.
  */
 class EmbeddedAppHost(
     private val context: Context,
@@ -40,212 +48,184 @@ class EmbeddedAppHost(
     private val onStatusChanged: (String) -> Unit
 ) {
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val inputManager = context.getSystemService(Context.INPUT_SERVICE) as InputManager
+    private val handler = Handler(Looper.getMainLooper())
 
     private var virtualDisplay: VirtualDisplay? = null
     private var outputSurface: Surface? = null
-    private var currentPackage: String? = null
-    private var currentDpi: Int = 240
-    private var lastWidth = 0
-    private var lastHeight = 0
-    private var isDragging = false
-    private var lockOrientationEnabled = true
-    private var inverseTouchMatrix: Matrix? = null
+    private var inputForwarder: Any? = null
 
-    val isSystemCapable: Boolean
-        get() = Process.myUid() == Process.SYSTEM_UID
+    private var currentPackage: String? = null
+    private var launchedPackage: String? = null
+    private var requestedDpi = 240
+    private var renderScale = 1f
+    private var bufferW = 0
+    private var bufferH = 0
+    private var bufferDpi = 0
+    private var lastRotation = Surface.ROTATION_0
+    private var dragging = false
+    private var suspended = false
+    private var lockOrientation = true
+
+    private val contentMatrix = Matrix()
+    private val touchMatrix = Matrix()
+    private val point = FloatArray(2)
+    private var pointerProps = arrayOf<MotionEvent.PointerProperties>()
+    private var pointerCoords = arrayOf<MotionEvent.PointerCoords>()
+
+    val isSystemCapable: Boolean = Process.myUid() == Process.SYSTEM_UID
+
+    private val resizeRunnable = Runnable { applyViewSize(force = false) }
+    private val launchRunnable = Runnable { currentPackage?.let { launchIntoDisplay(it) } }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            val vd = virtualDisplay ?: return
-            if (vd.display.displayId != displayId) return
-            if (!lockOrientationEnabled) {
-                resetTextureTransform()
-                return
-            }
-            val rot = vd.display.rotation
-            if (rot != Surface.ROTATION_0) {
-                // Re-assert OS orientation lock first; apply TextureView counter-rotation if ROM ignored lock
-                lockDisplayRotation(displayId)
-                mainHandler.postDelayed({
-                    val curVd = virtualDisplay ?: return@postDelayed
-                    if (curVd.display.displayId == displayId) {
-                        applyCounterRotationIfNeeded(curVd.display.rotation)
-                    }
-                }, 120L)
-            } else {
-                resetTextureTransform()
-            }
+            val display = virtualDisplay?.display ?: return
+            if (display.displayId != displayId) return
+            val rotation = display.rotation
+            if (rotation == lastRotation) return
+            lastRotation = rotation
+            if (rotation != Surface.ROTATION_0 && lockOrientation) lockDisplayRotation(displayId)
+            updateViewportTransform()
         }
     }
 
     init {
-        textureView.isFocusable = true
-        textureView.isFocusableInTouchMode = true
-        displayManager.registerDisplayListener(displayListener, mainHandler)
+        displayManager.registerDisplayListener(displayListener, handler)
 
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                if (width <= 0 || height <= 0) return
-                ensureVirtualDisplay(st, width, height)
-                currentPackage?.let { pkg ->
-                    scheduleLaunchIntoVirtualDisplay(pkg, 180L)
-                }
+                if (currentPackage == null || !isSystemCapable) return
+                createDisplay(st, width, height)
+                scheduleLaunch(180L)
             }
 
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                if (width <= 0 || height <= 0) return
-                if (isDragging) return // Defer VirtualDisplay.resize until drag ends for 60fps smoothness
-                applySizeToVirtualDisplay(st, width, height)
+                if (virtualDisplay != null && bufferW > 0) {
+                    // TextureView vừa tự đổi buffer theo view; trả lại đúng cỡ VirtualDisplay
+                    // để hình chỉ co giãn, không bị cắt, cho tới khi đổi cỡ thật.
+                    st.setDefaultBufferSize(bufferW, bufferH)
+                    updateViewportTransform()
+                }
+                if (!dragging) scheduleResize()
             }
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                releaseVirtualDisplay()
+                releaseDisplay()
                 return true
             }
 
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
         }
 
+        attachTouch()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachTouch() {
         textureView.setOnTouchListener { _, event ->
-            val vd = virtualDisplay ?: return@setOnTouchListener false
-            if (!isSystemCapable) return@setOnTouchListener false
-            forwardTouchEvent(event, vd.display.displayId)
-            true
-        }
-    }
-
-    fun setOrientationLock(enabled: Boolean) {
-        lockOrientationEnabled = enabled
-        val vd = virtualDisplay ?: return
-        if (enabled) {
-            lockDisplayRotation(vd.display.displayId)
-            applyCounterRotationIfNeeded(vd.display.rotation)
-        } else {
-            unlockDisplayRotation(vd.display.displayId)
-            resetTextureTransform()
-        }
-    }
-
-    fun setDragging(dragging: Boolean) {
-        isDragging = dragging
-        if (!dragging) {
-            syncSize()
-        }
-    }
-
-    fun syncSize() {
-        val st = textureView.surfaceTexture ?: return
-        val w = textureView.width
-        val h = textureView.height
-        if (w > 0 && h > 0 && textureView.isAvailable) {
-            applySizeToVirtualDisplay(st, w, h)
-        }
-    }
-
-    private fun applySizeToVirtualDisplay(st: SurfaceTexture, width: Int, height: Int) {
-        if (width == lastWidth && height == lastHeight && virtualDisplay != null) return
-        st.setDefaultBufferSize(width, height)
-        val vd = virtualDisplay
-        if (vd != null) {
-            runCatching {
-                vd.resize(width, height, currentDpi)
-                lastWidth = width
-                lastHeight = height
-                if (lockOrientationEnabled) {
-                    lockDisplayRotation(vd.display.displayId)
-                    applyCounterRotationIfNeeded(vd.display.rotation)
-                }
-            }.onFailure {
-                ensureVirtualDisplay(st, width, height)
-                currentPackage?.let { pkg -> scheduleLaunchIntoVirtualDisplay(pkg, 160L) }
+            val display = virtualDisplay?.display
+            if (display == null || !isSystemCapable) {
+                false
+            } else {
+                forwardTouch(event, display.displayId)
+                true
             }
-        } else if (currentPackage != null) {
-            ensureVirtualDisplay(st, width, height)
-            currentPackage?.let { pkg -> scheduleLaunchIntoVirtualDisplay(pkg, 160L) }
         }
     }
+
+    // ---------------------------------------------------------------- API cho launcher
+
+    fun isRunning(packageName: String): Boolean =
+        virtualDisplay != null && launchedPackage == packageName
 
     fun embedPackage(packageName: String, dpi: Int, delayMs: Long = 140L): Boolean {
         currentPackage = packageName
-        currentDpi = dpi
+        requestedDpi = dpi
+        if (!isSystemCapable) return launchFallback(packageName)
 
-        if (isSystemCapable) {
-            textureView.visibility = View.VISIBLE
-            val st = textureView.surfaceTexture
-            if (textureView.isAvailable && st != null && textureView.width > 0 && textureView.height > 0) {
-                if (virtualDisplay == null) {
-                    ensureVirtualDisplay(st, textureView.width, textureView.height)
-                } else {
-                    runCatching {
-                        virtualDisplay?.resize(textureView.width, textureView.height, currentDpi)
-                        lastWidth = textureView.width
-                        lastHeight = textureView.height
-                    }
-                    virtualDisplay?.display?.displayId?.let {
-                        if (lockOrientationEnabled) lockDisplayRotation(it)
-                    }
-                }
-                scheduleLaunchIntoVirtualDisplay(packageName, delayMs)
+        textureView.visibility = View.VISIBLE
+        val st = textureView.surfaceTexture
+        if (textureView.isAvailable && st != null && textureView.width > 0 && textureView.height > 0) {
+            if (virtualDisplay == null) {
+                createDisplay(st, textureView.width, textureView.height)
+            } else {
+                applyViewSize(force = false)
             }
-            return true
+            scheduleLaunch(delayMs)
         }
+        // Chưa có surface: onSurfaceTextureAvailable sẽ mở app.
+        return true
+    }
 
-        return launchFallback(packageName)
+    fun setOrientationLock(enabled: Boolean) {
+        if (lockOrientation == enabled) return
+        lockOrientation = enabled
+        val id = virtualDisplay?.display?.displayId ?: return
+        if (enabled) lockDisplayRotation(id) else unlockDisplayRotation(id)
+    }
+
+    fun setDragging(value: Boolean) {
+        if (dragging == value) return
+        dragging = value
+        if (value) handler.removeCallbacks(resizeRunnable) else scheduleResize()
+    }
+
+    fun syncSize() {
+        if (!dragging) scheduleResize()
+    }
+
+    fun updateDpi(newDpi: Int) {
+        requestedDpi = newDpi
+        applyViewSize(force = false)
+    }
+
+    fun setRenderScale(scale: Float) {
+        val value = scale.coerceIn(0.5f, 1f)
+        if (abs(value - renderScale) < 0.01f) return
+        renderScale = value
+        applyViewSize(force = false)
+    }
+
+    /** Ngừng dựng hình khi launcher bị che hoàn toàn. App trong ô có thể bị hệ thống tạm dừng. */
+    fun setSuspended(value: Boolean) {
+        if (suspended == value) return
+        suspended = value
+        runCatching { virtualDisplay?.surface = if (value) null else outputSurface }
+    }
+
+    fun sendBackKey() {
+        val display = virtualDisplay?.display ?: return
+        if (!isSystemCapable) return
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            // Android 9 chỉ có một cửa sổ nhận phím: đưa app trong ô lên trước rồi mới gửi Back.
+            currentPackage?.let { launchIntoDisplay(it) }
+            handler.postDelayed({ injectBack(display.displayId) }, 160L)
+        } else {
+            injectBack(display.displayId)
+        }
+    }
+
+    /** Đưa app ra màn hình chính của xe (rời khỏi ô). */
+    fun openOnMainScreen() {
+        val pkg = currentPackage ?: return
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        launchedPackage = null
+        runCatching { context.startActivity(intent) }
     }
 
     fun clearSlot() {
         currentPackage = null
-        mainHandler.removeCallbacksAndMessages(null)
-        releaseVirtualDisplay()
+        release()
         textureView.visibility = View.GONE
     }
 
-    fun updateDpi(newDpi: Int) {
-        currentDpi = newDpi
-        val vd = virtualDisplay
-        if (isSystemCapable && vd != null && lastWidth > 0 && lastHeight > 0) {
-            runCatching {
-                vd.resize(lastWidth, lastHeight, currentDpi)
-                if (lockOrientationEnabled) lockDisplayRotation(vd.display.displayId)
-            }.onFailure {
-                val st = textureView.surfaceTexture
-                if (st != null && textureView.width > 0 && textureView.height > 0) {
-                    ensureVirtualDisplay(st, textureView.width, textureView.height)
-                    currentPackage?.let { scheduleLaunchIntoVirtualDisplay(it, 180L) }
-                }
-            }
-        }
-    }
-
-    fun sendBackKey() {
-        val vd = virtualDisplay ?: return
-        if (!isSystemCapable) return
-        val now = SystemClock.uptimeMillis()
-        val down = KeyEvent(
-            now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK,
-            0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD
-        )
-        val up = KeyEvent(
-            now, now + 30, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK,
-            0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD
-        )
-        injectEventToDisplay(down, vd.display.displayId)
-        injectEventToDisplay(up, vd.display.displayId)
-    }
-
-    fun openCurrentFullscreen() {
-        val pkg = currentPackage ?: return
-        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-    }
-
     fun release() {
-        mainHandler.removeCallbacksAndMessages(null)
-        releaseVirtualDisplay()
+        handler.removeCallbacksAndMessages(null)
+        releaseDisplay()
     }
 
     fun destroy() {
@@ -253,18 +233,62 @@ class EmbeddedAppHost(
         runCatching { displayManager.unregisterDisplayListener(displayListener) }
     }
 
-    private fun scheduleLaunchIntoVirtualDisplay(packageName: String, delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            launchIntoVirtualDisplay(packageName)
-        }, delayMs)
+    // ---------------------------------------------------------------- VirtualDisplay
+
+    private fun scheduleResize() {
+        handler.removeCallbacks(resizeRunnable)
+        handler.postDelayed(resizeRunnable, RESIZE_DEBOUNCE_MS)
     }
 
-    private fun ensureVirtualDisplay(st: SurfaceTexture, width: Int, height: Int) {
-        releaseVirtualDisplay()
-        if (width <= 0 || height <= 0) return
+    private fun scheduleLaunch(delayMs: Long) {
+        handler.removeCallbacks(launchRunnable)
+        handler.postDelayed(launchRunnable, delayMs)
+    }
 
-        st.setDefaultBufferSize(width, height)
+    private fun scaled(px: Int): Int = ((px * renderScale).roundToInt() and 1.inv()).coerceAtLeast(2)
+
+    private fun scaledDpi(): Int = (requestedDpi * renderScale).roundToInt().coerceAtLeast(80)
+
+    private fun applyViewSize(force: Boolean) {
+        val st = textureView.surfaceTexture ?: return
+        if (!textureView.isAvailable || textureView.width <= 0 || textureView.height <= 0) return
+        val vd = virtualDisplay
+        if (vd == null) {
+            if (currentPackage != null && isSystemCapable) {
+                createDisplay(st, textureView.width, textureView.height)
+                scheduleLaunch(160L)
+            }
+            return
+        }
+        val w = scaled(textureView.width)
+        val h = scaled(textureView.height)
+        val dpi = scaledDpi()
+        if (!force && w == bufferW && h == bufferH && dpi == bufferDpi) {
+            updateViewportTransform()
+            return
+        }
+        try {
+            // Đổi cỡ tại chỗ: app nhận cấu hình mới và chạy tiếp, không bị mở lại.
+            st.setDefaultBufferSize(w, h)
+            vd.resize(w, h, dpi)
+            bufferW = w
+            bufferH = h
+            bufferDpi = dpi
+            updateViewportTransform()
+        } catch (e: Exception) {
+            Log.w(TAG, "Slot $slotIndex resize failed, recreating: ${e.message}")
+            createDisplay(st, textureView.width, textureView.height)
+            scheduleLaunch(160L)
+        }
+    }
+
+    private fun createDisplay(st: SurfaceTexture, viewW: Int, viewH: Int) {
+        releaseDisplay()
+        if (viewW <= 0 || viewH <= 0) return
+        val w = scaled(viewW)
+        val h = scaled(viewH)
+        val dpi = scaledDpi()
+        st.setDefaultBufferSize(w, h)
         val surface = Surface(st)
         outputSurface = surface
 
@@ -272,209 +296,92 @@ class EmbeddedAppHost(
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             FLAG_SUPPORTS_TOUCH or
             FLAG_DESTROY_CONTENT_ON_REMOVAL
+        val flags = if (Build.VERSION.SDK_INT >= 30) baseFlags or FLAG_TRUSTED else baseFlags
+        val target = if (suspended) null else surface
 
-        var enhancedFlags = baseFlags
-        if (Build.VERSION.SDK_INT >= 30) {
-            enhancedFlags = enhancedFlags or FLAG_TRUSTED
+        val vd = tryCreate(w, h, dpi, target, flags)
+            ?: if (flags != baseFlags) tryCreate(w, h, dpi, target, baseFlags) else null
+        if (vd == null) {
+            releaseDisplay()
+            onStatusChanged("PiP $slotIndex: không tạo được màn ảo")
+            return
         }
-        if (Build.VERSION.SDK_INT >= 31) {
-            enhancedFlags = enhancedFlags or FLAG_OWN_DISPLAY_GROUP
-        }
+        virtualDisplay = vd
+        bufferW = w
+        bufferH = h
+        bufferDpi = dpi
+        lastRotation = vd.display.rotation
+        if (lockOrientation) lockDisplayRotation(vd.display.displayId)
+        updateViewportTransform()
+    }
 
-        val vdName = "MayLauncherPiP_$slotIndex"
-        virtualDisplay = try {
-            displayManager.createVirtualDisplay(
-                vdName, width, height, currentDpi, surface, enhancedFlags
-            )
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Slot $slotIndex enhanced flags rejected, retrying baseFlags: ${e.message}")
-            try {
-                displayManager.createVirtualDisplay(
-                    vdName, width, height, currentDpi, surface, baseFlags
-                )
-            } catch (e2: Exception) {
-                Log.e(TAG, "Slot $slotIndex createVirtualDisplay failed", e2)
-                onStatusChanged("PiP $slotIndex lỗi tạo màn ảo: ${e2.message}")
-                null
-            }
+    private fun tryCreate(w: Int, h: Int, dpi: Int, surface: Surface?, flags: Int): VirtualDisplay? =
+        try {
+            displayManager.createVirtualDisplay("MayLauncherPiP_$slotIndex", w, h, dpi, surface, flags)
         } catch (e: Exception) {
-            Log.e(TAG, "Slot $slotIndex createVirtualDisplay failed", e)
-            onStatusChanged("PiP $slotIndex lỗi: ${e.message}")
+            Log.w(TAG, "Slot $slotIndex createVirtualDisplay(flags=$flags) failed: ${e.message}")
             null
         }
 
-        val vd = virtualDisplay
-        if (vd != null) {
-            lastWidth = width
-            lastHeight = height
-            if (lockOrientationEnabled) {
-                lockDisplayRotation(vd.display.displayId)
-            }
-            resetTextureTransform()
-            onStatusChanged("PiP $slotIndex • VD #${vd.display.displayId} (${width}x${height})")
+    private fun releaseDisplay() {
+        handler.removeCallbacks(resizeRunnable)
+        handler.removeCallbacks(launchRunnable)
+        runCatching { virtualDisplay?.release() }
+        runCatching { outputSurface?.release() }
+        virtualDisplay = null
+        outputSurface = null
+        inputForwarder = null
+        launchedPackage = null
+        bufferW = 0
+        bufferH = 0
+        bufferDpi = 0
+        lastRotation = Surface.ROTATION_0
+    }
+
+    /** Vừa khít buffer vào view (giữ tỉ lệ) và dựng ma trận đổi điểm chạm view -> logical. */
+    private fun updateViewportTransform() {
+        val vw = textureView.width.toFloat()
+        val vh = textureView.height.toFloat()
+        val bw = bufferW.toFloat()
+        val bh = bufferH.toFloat()
+        if (vw <= 0f || vh <= 0f || bw <= 0f || bh <= 0f) return
+
+        var sx = vw / bw
+        var sy = vh / bh
+        // Lệch vài pixel do làm tròn thì kéo khít; lệch nhiều (đang kéo) thì giữ tỉ lệ.
+        if (abs(sx / sy - 1f) > 0.02f) {
+            val fit = min(sx, sy)
+            sx = fit
+            sy = fit
+        }
+        val left = (vw - bw * sx) / 2f
+        val top = (vh - bh * sy) / 2f
+        contentMatrix.setScale(bw * sx / vw, bh * sy / vh)
+        contentMatrix.postTranslate(left, top)
+        textureView.setTransform(contentMatrix)
+
+        touchMatrix.setTranslate(-left, -top)
+        touchMatrix.postScale(1f / sx, 1f / sy)
+        if (lastRotation == Surface.ROTATION_90 || lastRotation == Surface.ROTATION_270) {
+            // logical = buffer đảo chiều, hệ thống đặt giữa và thêm viền đen
+            val s = min(bw / bh, bh / bw)
+            touchMatrix.postTranslate(-(bw - bh * s) / 2f, -(bh - bw * s) / 2f)
+            touchMatrix.postScale(1f / s, 1f / s)
         }
     }
 
-    private fun releaseVirtualDisplay() {
-        try {
-            virtualDisplay?.release()
-        } catch (_: Exception) {
-        } finally {
-            virtualDisplay = null
-        }
-        try {
-            outputSurface?.release()
-        } catch (_: Exception) {
-        } finally {
-            outputSurface = null
-            lastWidth = 0
-            lastHeight = 0
-            resetTextureTransform()
-        }
-    }
+    // ---------------------------------------------------------------- Mở app
 
-    /**
-     * Locks VirtualDisplay to ROTATION_0 at WindowManager level so apps (YouTube fullscreen, games)
-     * render upright (letterboxed if needed) instead of rotating sideways 90 degrees.
-     */
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun lockDisplayRotation(displayId: Int) {
-        try {
-            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
-            val wm = wmgClass.getMethod("getWindowManagerService").invoke(null) ?: return
-            val wmClass = wm.javaClass
-
-            // Android 11+ (API 30+): FIXED_TO_USER_ROTATION_ENABLED = 2
-            runCatching {
-                wmClass.getMethod(
-                    "setFixedToUserRotation",
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType
-                ).invoke(wm, displayId, 2)
-            }
-
-            // Android 12+ (API 31+): ignore Activity setRequestedOrientation()
-            runCatching {
-                wmClass.getMethod(
-                    "setIgnoreOrientationRequest",
-                    Int::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType
-                ).invoke(wm, displayId, true)
-            }
-
-            // Android 14+ (API 34+): freezeDisplayRotation(displayId, ROTATION_0, caller)
-            val frozeWithCaller = runCatching {
-                wmClass.getMethod(
-                    "freezeDisplayRotation",
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType,
-                    String::class.java
-                ).invoke(wm, displayId, Surface.ROTATION_0, "MayLauncher")
-            }.isSuccess
-
-            // Android 10-13 (API 29-33): freezeDisplayRotation(displayId, ROTATION_0)
-            if (!frozeWithCaller) {
-                runCatching {
-                    wmClass.getMethod(
-                        "freezeDisplayRotation",
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType
-                    ).invoke(wm, displayId, Surface.ROTATION_0)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "lockDisplayRotation($displayId) failed: ${e.message}")
-        }
-    }
-
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun unlockDisplayRotation(displayId: Int) {
-        try {
-            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
-            val wm = wmgClass.getMethod("getWindowManagerService").invoke(null) ?: return
-            val wmClass = wm.javaClass
-            runCatching {
-                wmClass.getMethod("setFixedToUserRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                    .invoke(wm, displayId, 0)
-            }
-            runCatching {
-                wmClass.getMethod("setIgnoreOrientationRequest", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-                    .invoke(wm, displayId, false)
-            }
-            val thawed3 = runCatching {
-                wmClass.getMethod("thawDisplayRotation", Int::class.javaPrimitiveType, String::class.java)
-                    .invoke(wm, displayId, "MayLauncher")
-            }.isSuccess
-            if (!thawed3) {
-                runCatching {
-                    wmClass.getMethod("thawDisplayRotation", Int::class.javaPrimitiveType)
-                        .invoke(wm, displayId)
-                }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    /**
-     * Safety net for Android 9 head units (or OEM ROMs that ignore IWindowManager rotation lock):
-     * if display.rotation still becomes ROTATION_90 or ROTATION_270, counter-rotate the TextureView
-     * and invert touch points so fullscreen video stays upright and clickable.
-     */
-    private fun applyCounterRotationIfNeeded(rotation: Int) {
-        val w = textureView.width.toFloat()
-        val h = textureView.height.toFloat()
-        if (w <= 0f || h <= 0f || rotation == Surface.ROTATION_0) {
-            resetTextureTransform()
-            return
-        }
-        val degrees = when (rotation) {
-            Surface.ROTATION_90 -> -90f
-            Surface.ROTATION_270 -> 90f
-            Surface.ROTATION_180 -> 180f
-            else -> 0f
-        }
-        val m = Matrix()
-        m.postTranslate(-w / 2f, -h / 2f)
-        m.postRotate(degrees)
-        if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
-            val scale = min(w / h, h / w)
-            m.postScale(scale, scale)
-        }
-        m.postTranslate(w / 2f, h / 2f)
-        textureView.setTransform(m)
-
-        val inv = Matrix()
-        inverseTouchMatrix = if (m.invert(inv)) inv else null
-    }
-
-    private fun resetTextureTransform() {
-        inverseTouchMatrix = null
-        textureView.setTransform(Matrix())
-    }
-
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun launchIntoVirtualDisplay(packageName: String): Boolean {
-        val vd = virtualDisplay ?: return false
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        launchIntent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-        )
+    private fun launchIntoDisplay(packageName: String): Boolean {
+        val display = virtualDisplay?.display ?: return false
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        // Không dùng MULTIPLE_TASK: tránh sinh thêm bản sao của app gây tốn RAM và mất video đang phát.
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         return try {
-            if (lockOrientationEnabled) {
-                lockDisplayRotation(vd.display.displayId)
-            }
             val options = ActivityOptions.makeBasic()
-            options.launchDisplayId = vd.display.displayId
-            runCatching {
-                val method = ActivityOptions::class.java.getMethod(
-                    "setLaunchWindowingMode",
-                    Int::class.javaPrimitiveType
-                )
-                method.invoke(options, 1) // WINDOWING_MODE_FULLSCREEN inside VirtualDisplay
-            }
-            context.startActivity(launchIntent, options.toBundle())
+            options.launchDisplayId = display.displayId
+            context.startActivity(intent, options.toBundle())
+            launchedPackage = packageName
             true
         } catch (e: Exception) {
             Log.e(TAG, "Slot $slotIndex launch failed for $packageName", e)
@@ -484,97 +391,139 @@ class EmbeddedAppHost(
     }
 
     private fun launchFallback(packageName: String): Boolean {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return try {
-            val loc = IntArray(2)
-            textureView.getLocationOnScreen(loc)
-            val bounds = Rect(
-                loc[0], loc[1],
-                loc[0] + textureView.width.coerceAtLeast(600),
-                loc[1] + textureView.height.coerceAtLeast(450)
-            )
-            val options = ActivityOptions.makeBasic()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                options.launchBounds = bounds
-            }
-            context.startActivity(launchIntent, options.toBundle())
-            onStatusChanged("Đang chạy chế độ Standard (không phải System UID)")
-            true
-        } catch (_: Exception) {
-            context.startActivity(launchIntent)
-            true
-        }
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val loc = IntArray(2)
+        textureView.getLocationOnScreen(loc)
+        val options = ActivityOptions.makeBasic()
+        options.launchBounds = Rect(
+            loc[0], loc[1],
+            loc[0] + textureView.width.coerceAtLeast(600),
+            loc[1] + textureView.height.coerceAtLeast(450)
+        )
+        val opened = runCatching { context.startActivity(intent, options.toBundle()) }.isSuccess ||
+            runCatching { context.startActivity(intent) }.isSuccess
+        if (opened) onStatusChanged("Bản Standard: ứng dụng mở ngoài khung")
+        return opened
     }
 
-    private fun forwardTouchEvent(event: MotionEvent, displayId: Int) {
-        val count = event.pointerCount.coerceAtLeast(1)
-        val props = Array(count) { i ->
-            MotionEvent.PointerProperties().also { event.getPointerProperties(i, it) }
+    // ---------------------------------------------------------------- Cảm ứng & phím
+
+    private fun forwardTouch(event: MotionEvent, displayId: Int) {
+        val count = event.pointerCount
+        if (pointerProps.size < count) {
+            pointerProps = Array(count) { MotionEvent.PointerProperties() }
+            pointerCoords = Array(count) { MotionEvent.PointerCoords() }
         }
-        val inv = inverseTouchMatrix
-        val pt = FloatArray(2)
-        val coords = Array(count) { i ->
-            MotionEvent.PointerCoords().also {
-                event.getPointerCoords(i, it)
-                if (inv != null) {
-                    pt[0] = event.getX(i)
-                    pt[1] = event.getY(i)
-                    inv.mapPoints(pt)
-                    it.x = pt[0]
-                    it.y = pt[1]
-                } else {
-                    it.x = event.getX(i)
-                    it.y = event.getY(i)
-                }
-            }
+        for (i in 0 until count) {
+            event.getPointerProperties(i, pointerProps[i])
+            event.getPointerCoords(i, pointerCoords[i])
+            point[0] = event.getX(i)
+            point[1] = event.getY(i)
+            touchMatrix.mapPoints(point)
+            pointerCoords[i].x = point[0]
+            pointerCoords[i].y = point[1]
         }
         val copy = MotionEvent.obtain(
-            event.downTime,
-            event.eventTime,
-            event.action,
-            count,
-            props,
-            coords,
-            event.metaState,
-            event.buttonState,
-            event.xPrecision,
-            event.yPrecision,
-            event.deviceId,
-            event.edgeFlags,
-            InputDevice.SOURCE_TOUCHSCREEN,
-            event.flags
+            event.downTime, event.eventTime, event.action, count,
+            pointerProps, pointerCoords,
+            event.metaState, event.buttonState, 1f, 1f,
+            event.deviceId, event.edgeFlags, InputDevice.SOURCE_TOUCHSCREEN, 0
         )
-        try {
-            injectEventToDisplay(copy, displayId)
-        } finally {
-            copy.recycle()
-        }
+        inject(copy, displayId)
+        copy.recycle()
     }
 
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun injectEventToDisplay(event: InputEvent, displayId: Int) {
-        try {
-            val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
-            setDisplayId.invoke(event, displayId)
-
-            val im = context.getSystemService(Context.INPUT_SERVICE) as InputManager
-            val injectMethod = InputManager::class.java.getMethod(
-                "injectInputEvent",
-                InputEvent::class.java,
-                Int::class.javaPrimitiveType
+    private fun injectBack(displayId: Int) {
+        val now = SystemClock.uptimeMillis()
+        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            inject(
+                KeyEvent(
+                    now, now, action, KeyEvent.KEYCODE_BACK, 0, 0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD
+                ),
+                displayId
             )
-            injectMethod.invoke(im, event, 0)
-        } catch (e: Exception) {
-            Log.w(TAG, "injectInputEvent unavailable: ${e.message}")
         }
     }
 
+    private fun inject(event: InputEvent, displayId: Int) {
+        try {
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+                // Android 9 chưa có InputEvent.setDisplayId()
+                val forwarder = inputForwarder
+                    ?: createForwarder?.invoke(inputManager, displayId)?.also { inputForwarder = it }
+                if (forwarder != null) forwardEvent?.invoke(forwarder, event)
+            } else {
+                setDisplayId?.invoke(event, displayId)
+                injectInputEvent?.invoke(inputManager, event, 0)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Slot $slotIndex inject failed: ${e.message}")
+        }
+    }
+
+    // ---------------------------------------------------------------- Khoá xoay (Android 10+)
+
+    private fun lockDisplayRotation(displayId: Int) {
+        if (Build.VERSION.SDK_INT < 29 || !isSystemCapable) return
+        callWm("setFixedToUserRotation", INT, INT)(arrayOf(displayId, 2))
+        callWm("setIgnoreOrientationRequest", INT, BOOL)(arrayOf(displayId, true))
+        if (!callWm("freezeDisplayRotation", INT, INT, STR)(arrayOf(displayId, Surface.ROTATION_0, "MayLauncher"))) {
+            callWm("freezeDisplayRotation", INT, INT)(arrayOf(displayId, Surface.ROTATION_0))
+        }
+    }
+
+    private fun unlockDisplayRotation(displayId: Int) {
+        if (Build.VERSION.SDK_INT < 29 || !isSystemCapable) return
+        callWm("setFixedToUserRotation", INT, INT)(arrayOf(displayId, 0))
+        callWm("setIgnoreOrientationRequest", INT, BOOL)(arrayOf(displayId, false))
+        if (!callWm("thawDisplayRotation", INT, STR)(arrayOf(displayId, "MayLauncher"))) {
+            callWm("thawDisplayRotation", INT)(arrayOf(displayId))
+        }
+    }
+
+    private fun callWm(name: String, vararg types: Class<*>): (Array<Any>) -> Boolean = { args ->
+        val service = windowManagerService
+        service != null && runCatching {
+            service.javaClass.getMethod(name, *types).invoke(service, *args)
+        }.isSuccess
+    }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi")
     companion object {
         private const val TAG = "EmbeddedAppHost"
+        private const val RESIZE_DEBOUNCE_MS = 110L
         private const val FLAG_SUPPORTS_TOUCH = 1 shl 6
         private const val FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
         private const val FLAG_TRUSTED = 1 shl 10
-        private const val FLAG_OWN_DISPLAY_GROUP = 1 shl 11
+
+        private val INT: Class<*> = Integer.TYPE
+        private val BOOL: Class<*> = java.lang.Boolean.TYPE
+        private val STR: Class<*> = String::class.java
+
+        // Tra cứu reflection một lần, không lặp lại theo từng sự kiện chạm.
+        private val setDisplayId: Method? by lazy {
+            runCatching { InputEvent::class.java.getMethod("setDisplayId", INT) }.getOrNull()
+        }
+        private val injectInputEvent: Method? by lazy {
+            runCatching {
+                InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, INT)
+            }.getOrNull()
+        }
+        private val createForwarder: Method? by lazy {
+            runCatching { InputManager::class.java.getMethod("createInputForwarder", INT) }.getOrNull()
+        }
+        private val forwardEvent: Method? by lazy {
+            runCatching {
+                Class.forName("android.app.IInputForwarder").getMethod("forwardEvent", InputEvent::class.java)
+            }.getOrNull()
+        }
+        private val windowManagerService: Any? by lazy {
+            runCatching {
+                Class.forName("android.view.WindowManagerGlobal")
+                    .getMethod("getWindowManagerService").invoke(null)
+            }.getOrNull()
+        }
     }
 }

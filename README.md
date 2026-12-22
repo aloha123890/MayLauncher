@@ -23,3 +23,11 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - **Kho Ứng Dụng:** Chạm để mở, **giữ lâu** để ghim ứng dụng vào khung PiP hoặc gán cho nút Bản đồ / Nhạc / Xe (Mazda Connect) trên Dock.
 - **Kiến trúc OTA (`OtaManager`):** Tải APK theo nhánh `system`/`standard`, xác thực `SHA-256`, chặn cài khi xe đang chạy (`speed > 0`), tự động dùng cài ngầm (`PackageInstaller`) nếu có quyền System.
 - **Kiến trúc Bản quyền (`LicenseManager`):** Giai đoạn 1 mở 100% tính năng cá nhân (`PERSONAL_UNLOCK_MODE = true`); sẵn `DeviceIdProvider` (SHA-256 chống trùng serial đầu Tàu), `FeatureFlag`, và bộ chống lùi đồng hồ (`detectClockRollback`) cho Giai đoạn 2.
+
+## 4. Thay đổi trong v1.3.0
+- **YouTube trong khung:** bỏ phần xoay hình hai lần, giữ đúng tỉ lệ khi kéo, chỉ đổi cỡ một lần sau khi thả tay, không mở lại app khi đổi bố cục.
+- **Android 9:** chuyển cảm ứng qua `createInputForwarder` (Android 9 chưa có `InputEvent.setDisplayId`).
+- **Nút phóng to:** phóng khung ngay trong launcher, app không rời khung. Giữ lâu để mở app ra màn hình chính.
+- **Cài đặt launcher:** `ui/SettingsPanel.kt` (Giao diện, Khung PiP, Hiệu năng, Nút trên Dock, Hệ thống).
+- **Kính lỏng:** `ui/glass/LiquidGlass.kt`, không dùng blur thời gian thực.
+- **Hiệu năng:** `core/PerfProfile.kt` tự chọn mức theo RAM/số nhân; GitHub Actions build bản `release` thay cho `debug`.

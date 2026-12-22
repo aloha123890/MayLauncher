@@ -22,16 +22,27 @@ class GpsSpeedTracker(
     var currentSpeedKmh: Int = 0
         private set
 
+    private var lastSentSpeed = -1
+    private var lastSentFix = false
+
+    /** Chỉ báo lên giao diện khi số thật sự đổi. */
+    private fun publish(speed: Int, hasFix: Boolean) {
+        if (speed == lastSentSpeed && hasFix == lastSentFix) return
+        lastSentSpeed = speed
+        lastSentFix = hasFix
+        onSpeedUpdate(speed, hasFix)
+    }
+
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             val kmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt() else 0
             currentSpeedKmh = if (kmh < 2) 0 else kmh // filter GPS drift when parked
-            onSpeedUpdate(currentSpeedKmh, true)
+            publish(currentSpeedKmh, true)
         }
 
         override fun onProviderDisabled(provider: String) {
             currentSpeedKmh = 0
-            onSpeedUpdate(0, false)
+            publish(0, false)
         }
 
         override fun onProviderEnabled(provider: String) {}
@@ -46,17 +57,17 @@ class GpsSpeedTracker(
     }
 
     @SuppressLint("MissingPermission")
-    fun start() {
+    fun start(intervalMs: Long = 1000L) {
         if (!hasLocationPermission()) {
-            onSpeedUpdate(0, false)
+            publish(0, false)
             return
         }
         try {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 800L, 0f, listener)
-            }
+            // Đăng ký cả khi GPS đang tắt để tự chạy lại lúc người dùng bật GPS.
+            locationManager.removeUpdates(listener)
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, intervalMs, 0f, listener)
         } catch (_: Exception) {
-            onSpeedUpdate(0, false)
+            publish(0, false)
         }
     }
 

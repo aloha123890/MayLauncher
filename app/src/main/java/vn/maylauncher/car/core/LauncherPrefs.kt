@@ -72,6 +72,32 @@ class LauncherPrefs(context: Context) {
         get() = sp.getBoolean(KEY_AUTO_RESTORE_PIP, true)
         set(value) = sp.edit().putBoolean(KEY_AUTO_RESTORE_PIP, value).apply()
 
+    var perfMode: PerfMode
+        get() = PerfMode.fromId(sp.getString("perf_mode", null))
+        set(value) = sp.edit().putString("perf_mode", value.id).apply()
+
+    /** Độ nét khung PiP theo %, 0 = tự chọn theo chế độ hiệu năng. */
+    var renderScalePercent: Int
+        get() = sp.getInt("pip_render_scale", 0).let { if (it == 0) 0 else it.coerceIn(50, 100) }
+        set(value) = sp.edit().putInt("pip_render_scale", value).apply()
+
+    var suspendWhenHidden: Boolean
+        get() = sp.getBoolean("pip_suspend_hidden", false)
+        set(value) = sp.edit().putBoolean("pip_suspend_hidden", value).apply()
+
+    var wallpaperId: String
+        get() = sp.getString("ui_wallpaper", "ocean") ?: "ocean"
+        set(value) = sp.edit().putString("ui_wallpaper", value).apply()
+
+    /** Độ đậm của kính theo %. */
+    var glassDepth: Int
+        get() = sp.getInt("ui_glass_depth", 48).coerceIn(20, 90)
+        set(value) = sp.edit().putInt("ui_glass_depth", value).apply()
+
+    var use24Hour: Boolean
+        get() = sp.getBoolean("ui_clock_24h", true)
+        set(value) = sp.edit().putBoolean("ui_clock_24h", value).apply()
+
     var otaChannel: String
         get() = sp.getString(KEY_OTA_CHANNEL, "beta") ?: "beta"
         set(value) = sp.edit().putString(KEY_OTA_CHANNEL, value).apply()

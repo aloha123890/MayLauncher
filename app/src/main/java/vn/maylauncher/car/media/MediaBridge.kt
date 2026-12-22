@@ -29,6 +29,9 @@ class MediaBridge(
     private val listenerComponent = ComponentName(context, MayNotificationListenerService::class.java)
 
     private var activeController: MediaController? = null
+    private var lastInfo: MediaInfo? = null
+    private var artSource: Bitmap? = null
+    private var artScaled: Bitmap? = null
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = emitCurrent()
@@ -53,14 +56,14 @@ class MediaBridge(
 
     fun start() {
         if (!hasNotificationAccess()) {
-            onUpdate(null)
+            publish(null)
             return
         }
         try {
             sessionManager.addOnActiveSessionsChangedListener(sessionsListener, listenerComponent)
             bindBestController(sessionManager.getActiveSessions(listenerComponent))
         } catch (_: SecurityException) {
-            onUpdate(null)
+            publish(null)
         }
     }
 
@@ -110,10 +113,35 @@ class MediaBridge(
         emitCurrent()
     }
 
+    /** App nhạc báo trạng thái liên tục (vị trí phát); chỉ vẽ lại khi nội dung hiển thị đổi. */
+    private fun publish(info: MediaInfo?) {
+        if (info != null && info == lastInfo) return
+        lastInfo = info
+        onUpdate(info)
+    }
+
+    /** Thu nhỏ ảnh bìa: nhiều app gửi ảnh trên 1000px cho một ô 72dp. */
+    private fun thumbnail(source: Bitmap?): Bitmap? {
+        if (source === artSource) return artScaled
+        artSource = source
+        artScaled = source?.let { src ->
+            val longest = maxOf(src.width, src.height)
+            if (longest <= ART_MAX_PX) src else runCatching {
+                Bitmap.createScaledBitmap(
+                    src,
+                    (src.width * ART_MAX_PX / longest).coerceAtLeast(1),
+                    (src.height * ART_MAX_PX / longest).coerceAtLeast(1),
+                    true
+                )
+            }.getOrDefault(src)
+        }
+        return artScaled
+    }
+
     private fun emitCurrent() {
         val ctrl = activeController
         if (ctrl == null) {
-            onUpdate(null)
+            publish(null)
             return
         }
         val meta = ctrl.metadata
@@ -127,14 +155,18 @@ class MediaBridge(
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
 
-        onUpdate(
+        publish(
             MediaInfo(
                 title = title,
                 artist = artist,
                 sourcePackage = ctrl.packageName,
                 isPlaying = playing,
-                albumArt = art
+                albumArt = thumbnail(art)
             )
         )
+    }
+
+    private companion object {
+        const val ART_MAX_PX = 240
     }
 }

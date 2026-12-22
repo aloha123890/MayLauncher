@@ -35,10 +35,12 @@ sealed class OtaCheckResult {
 }
 
 class OtaManager(private val context: Context) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     suspend fun checkForUpdate(channel: String = BuildConfig.DEFAULT_OTA_CHANNEL): OtaCheckResult =
         withContext(Dispatchers.IO) {

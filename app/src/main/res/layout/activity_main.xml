@@ -121,6 +121,7 @@
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:layout_marginStart="10dp"
+        app:layout_goneMarginStart="0dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/leftDock"
@@ -180,7 +181,7 @@
                         android:fontFamily="sans-serif-light"
                         android:text="10:30"
                         android:textColor="@color/text_primary"
-                        android:textSize="38sp" />
+                        android:textSize="44sp" />
 
                     <TextView
                         android:id="@+id/tvGpsStatus"
@@ -369,7 +370,7 @@
             android:id="@+id/dividerMain"
             android:layout_width="24dp"
             android:layout_height="match_parent"
-            android:elevation="8dp">
+           >
 
             <View
                 android:id="@+id/dividerMainPill"
@@ -394,7 +395,7 @@
             android:id="@+id/dividerSub"
             android:layout_width="24dp"
             android:layout_height="match_parent"
-            android:elevation="8dp"
+           
             android:visibility="gone">
 
             <View
@@ -440,7 +441,8 @@
         android:layout_height="0dp"
         android:layout_marginStart="10dp"
         android:background="@drawable/bg_glass_card"
-        android:elevation="24dp"
+        android:clickable="true"
+        android:focusable="true"
         android:orientation="vertical"
         android:padding="20dp"
         android:visibility="gone"
@@ -491,5 +493,19 @@
             android:clipToPadding="false"
             android:paddingBottom="16dp" />
     </LinearLayout>
+
+    <!-- 4. OVERLAY: CÀI ĐẶT LAUNCHER (nội dung dựng bằng SettingsPanel khi mở) -->
+    <FrameLayout
+        android:id="@+id/settingsOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_marginStart="10dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@id/leftDock"
+        app:layout_constraintTop_toTopOf="parent" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

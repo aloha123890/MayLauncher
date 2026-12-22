@@ -2,13 +2,24 @@ package vn.maylauncher.car.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.SeekBar
@@ -20,22 +31,26 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import vn.maylauncher.car.MayLauncherApp
 import vn.maylauncher.car.R
 import vn.maylauncher.car.core.LunarCalendarUtil
+import vn.maylauncher.car.core.PerfProfile
 import vn.maylauncher.car.core.PipLayoutMode
 import vn.maylauncher.car.core.SystemProbe
 import vn.maylauncher.car.databinding.ActivityMainBinding
 import vn.maylauncher.car.databinding.DialogPipSettingsBinding
-import vn.maylauncher.car.databinding.DialogSettingsBinding
 import vn.maylauncher.car.databinding.ViewPipSlotBinding
 import vn.maylauncher.car.media.MediaBridge
 import vn.maylauncher.car.ota.OtaCheckResult
 import vn.maylauncher.car.ota.OtaManager
 import vn.maylauncher.car.pip.EmbeddedAppHost
 import vn.maylauncher.car.telemetry.GpsSpeedTracker
+import vn.maylauncher.car.ui.glass.Glass
+import vn.maylauncher.car.ui.glass.GlassStyle
+import vn.maylauncher.car.ui.glass.GlassWallpaper
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -43,7 +58,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     private lateinit var binding: ActivityMainBinding
     private val appInstance by lazy { application as MayLauncherApp }
@@ -55,8 +70,27 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var mediaBridge: MediaBridge
     private lateinit var gpsTracker: GpsSpeedTracker
-    private lateinit var otaManager: OtaManager
+    private val otaManager by lazy { OtaManager(this) }
     private lateinit var appAdapter: AppDrawerAdapter
+    private lateinit var iconLoader: IconLoader
+    private lateinit var settingsPanel: SettingsPanel
+    private lateinit var perf: PerfProfile
+
+    private var fullscreenSlot: Int? = null
+    private var wallpaperJob: Job? = null
+    private var wallpaperKey = ""
+    private var appListStale = true
+    private var lastBackSentAt = 0L
+    private var shownDayKey = -1
+    private val selfUid = Process.myUid()
+
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            appListStale = true
+            iconLoader.clear()
+            if (binding.appDrawerOverlay.visibility == View.VISIBLE) loadInstalledApps()
+        }
+    }
 
     private var pickingPipSlot: Int? = null
     private var onPickedFromSettingsCallback: ((String) -> Unit)? = null
@@ -72,13 +106,14 @@ class MainActivity : AppCompatActivity() {
     private val dpiSteps = listOf(160, 200, 240, 280, 320)
     private val clockHandler = Handler(Looper.getMainLooper())
     private val hudHideRunnable = Runnable { binding.tvResizeHud.visibility = View.GONE }
-    private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private var timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateFormat = SimpleDateFormat("EEEE, dd/MM/yyyy", Locale("vi", "VN"))
 
     private val clockTick = object : Runnable {
         override fun run() {
             updateClockAndCalendar()
-            clockHandler.postDelayed(this, 10_000L)
+            // Thức dậy đúng lúc sang phút mới thay vì 10 giây một lần
+            clockHandler.postDelayed(this, 60_000L - System.currentTimeMillis() % 60_000L + 30L)
         }
     }
 
@@ -87,7 +122,18 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        otaManager = OtaManager(this)
+        perf = PerfProfile.resolve(this, prefs)
+        iconLoader = IconLoader(this, lifecycleScope, perf.iconCacheKb)
+        settingsPanel = SettingsPanel(binding.settingsOverlay, prefs, this)
+        window.setBackgroundDrawable(null) // rootContainer đã vẽ kín nền, bỏ một lớp vẽ thừa
+        applyAppearance()
+        registerReceiver(packageReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        })
+
         loadWorkspacePrefs()
         setupImmersiveMode()
         setupMultiPipSlots()
@@ -104,7 +150,8 @@ class MainActivity : AppCompatActivity() {
             if (w > 0 && h > 0 && (w != lastWorkspaceW || h != lastWorkspaceH)) {
                 lastWorkspaceW = w
                 lastWorkspaceH = h
-                layoutWorkspace(syncVirtualDisplays = true)
+                // Đang giữa lượt layout nên phải hoãn, nếu không yêu cầu đổi cỡ sẽ bị bỏ qua
+                binding.workspaceContainer.post { layoutWorkspace(syncVirtualDisplays = true) }
             }
         }
 
@@ -116,11 +163,35 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         setupImmersiveMode()
+        clockHandler.removeCallbacks(clockTick)
         clockHandler.post(clockTick)
         mediaBridge.start()
         binding.btnGrantMediaAccess.visibility =
             if (mediaBridge.hasNotificationAccess()) View.GONE else View.VISIBLE
-        gpsTracker.start()
+        gpsTracker.start(perf.gpsIntervalMs)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        pipHosts.values.forEach { it.setSuspended(false) }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (prefs.suspendWhenHidden) pipHosts.values.forEach { it.setSuspended(true) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) iconLoader.clear()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Bấm phím Home của xe: đóng các lớp phủ, về màn chính
+        closeAppDrawer()
+        settingsPanel.close()
+        exitPaneFullscreen()
     }
 
     override fun onPause() {
@@ -133,6 +204,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         clockHandler.removeCallbacks(hudHideRunnable)
+        runCatching { unregisterReceiver(packageReceiver) }
         pipHosts.values.forEach { it.destroy() }
     }
 
@@ -142,7 +214,117 @@ class MainActivity : AppCompatActivity() {
             closeAppDrawer()
             return
         }
-        pipHosts[lastFocusedPipSlot]?.sendBackKey()
+        if (settingsPanel.isOpen) {
+            settingsPanel.close()
+            return
+        }
+        // Phím Back vừa gửi vào khung có thể dội ngược lại launcher trên Android 9
+        if (SystemClock.uptimeMillis() - lastBackSentAt < 600L) return
+        if (fullscreenSlot != null) {
+            exitPaneFullscreen()
+            return
+        }
+        sendBackToSlot(lastFocusedPipSlot)
+    }
+
+    private fun sendBackToSlot(slot: Int) {
+        lastFocusedPipSlot = slot
+        lastBackSentAt = SystemClock.uptimeMillis()
+        pipHosts[slot]?.sendBackKey()
+    }
+
+    // ---------------------------------------------------------------- Giao diện kính
+
+    private fun applyAppearance() {
+        Glass.rich = perf.richGlass
+        Glass.depth = prefs.glassDepth / 100f
+        timeFormat = SimpleDateFormat(if (prefs.use24Hour) "HH:mm" else "h:mm", Locale.getDefault())
+
+        binding.leftDock.background = Glass.surface(this, GlassStyle.DOCK, 30f)
+        binding.cardSpeedClock.background = Glass.surface(this, GlassStyle.CARD, 28f)
+        binding.cardMedia.background = Glass.surface(this, GlassStyle.CARD, 28f)
+        binding.appDrawerOverlay.background = Glass.surface(this, GlassStyle.PANEL, 28f)
+        binding.tvResizeHud.background = Glass.surface(this, GlassStyle.PANEL, 24f)
+        listOf(
+            binding.btnDockMap, binding.btnDockMusic, binding.btnDockCar, binding.btnDockApps,
+            binding.btnDockPipConfig, binding.btnDockSettings, binding.btnCloseDrawer
+        ).forEach { it.background = Glass.button(this) }
+        binding.btnDockHome.background = Glass.button(this, active = true)
+        binding.btnMediaPrev.background = Glass.button(this, radiusDp = 26f)
+        binding.btnMediaNext.background = Glass.button(this, radiusDp = 26f)
+        binding.btnMediaPlayPause.background = Glass.button(this, active = true, radiusDp = 31f)
+        binding.ivAlbumArt.background = Glass.surface(this, GlassStyle.BUTTON, 18f)
+        binding.ivAlbumArt.clipToOutline = true
+
+        for (slot in listOf(binding.pipSlot1, binding.pipSlot2, binding.pipSlot3)) {
+            if (slot.root !== fullscreenSlot?.let { slotRoot(it) }) {
+                slot.root.background = Glass.surface(this, GlassStyle.CARD, 28f)
+            }
+            slot.btnPipBack.background = Glass.button(this, radiusDp = 14f)
+            slot.btnPipFullscreen.background = Glass.button(this, radiusDp = 14f)
+            slot.btnPipExitFull.background = Glass.surface(this, GlassStyle.PANEL, 24f)
+            // Bo góc video tốn thêm một lượt vẽ, bỏ ở chế độ Tiết kiệm
+            slot.pipViewportContainer.clipToOutline = perf.richGlass
+        }
+        // Các ô app tạo lại với kính mới
+        binding.rvApps.recycledViewPool.clear()
+        binding.rvApps.adapter = binding.rvApps.adapter
+        applyWallpaper()
+    }
+
+    private fun applyWallpaper() {
+        val dm = resources.displayMetrics
+        val key = "${prefs.wallpaperId}/${dm.widthPixels}x${dm.heightPixels}"
+        if (key == wallpaperKey) return
+        wallpaperKey = key
+        wallpaperJob?.cancel()
+        wallpaperJob = lifecycleScope.launch {
+            val wallpaper = GlassWallpaper.fromId(prefs.wallpaperId)
+            val bmp: Bitmap = withContext(Dispatchers.Default) {
+                wallpaper.render(dm.widthPixels, dm.heightPixels)
+            }
+            binding.rootContainer.background = BitmapDrawable(resources, bmp).apply { isFilterBitmap = true }
+        }
+    }
+
+    // ---------------------------------------------------------------- Phóng to một khung PiP
+
+    /** Phóng khung ra toàn màn hình ngay trong launcher; app không bị chuyển màn nên video chạy tiếp. */
+    private fun enterPaneFullscreen(slot: Int) {
+        if (fullscreenSlot != null) return
+        if (pipHosts[slot]?.isSystemCapable != true) {
+            pipHosts[slot]?.openOnMainScreen()
+            return
+        }
+        val pane = pipSlotBindings[slot] ?: return
+        fullscreenSlot = slot
+        lastFocusedPipSlot = slot
+        pane.pipHeader.visibility = View.GONE
+        pane.btnPipExitFull.visibility = View.VISIBLE
+        pane.root.setPadding(0, 0, 0, 0)
+        pane.root.background = null
+        (pane.pipViewportContainer.layoutParams as ViewGroup.MarginLayoutParams).topMargin = 0
+        pane.pipViewportContainer.clipToOutline = false
+        binding.leftDock.visibility = View.GONE
+        binding.rootContainer.setPadding(0, 0, 0, 0)
+        layoutWorkspace(syncVirtualDisplays = true)
+    }
+
+    private fun exitPaneFullscreen() {
+        val slot = fullscreenSlot ?: return
+        val pane = pipSlotBindings[slot] ?: return
+        fullscreenSlot = null
+        val pad = dpToPx(10)
+        pane.pipHeader.visibility = View.VISIBLE
+        pane.btnPipExitFull.visibility = View.GONE
+        pane.root.setPadding(pad, pad, pad, pad)
+        pane.root.background = Glass.surface(this, GlassStyle.CARD, 28f)
+        (pane.pipViewportContainer.layoutParams as ViewGroup.MarginLayoutParams).topMargin = dpToPx(6)
+        pane.pipViewportContainer.clipToOutline = perf.richGlass
+        val rootPad = dpToPx(12)
+        binding.rootContainer.setPadding(rootPad, rootPad, rootPad, rootPad)
+        binding.leftDock.visibility = View.VISIBLE
+        layoutWorkspace(syncVirtualDisplays = true)
     }
 
     private fun loadWorkspacePrefs() {
@@ -169,10 +351,10 @@ class MainActivity : AppCompatActivity() {
         pipSlotBindings[2] = binding.pipSlot2
         pipSlotBindings[3] = binding.pipSlot3
 
-        val probe = SystemProbe.inspect(this)
-        binding.tvDockModeBadge.text = if (probe.isSystemUid) "SYS" else "STD"
+        val isSystem = selfUid == Process.SYSTEM_UID
+        binding.tvDockModeBadge.text = if (isSystem) "SYS" else "STD"
         binding.tvDockModeBadge.setTextColor(
-            ContextCompat.getColor(this, if (probe.isSystemUid) R.color.accent_green else R.color.accent_cyan)
+            ContextCompat.getColor(this, if (isSystem) R.color.accent_green else R.color.accent_cyan)
         )
 
         val badgeColors = mapOf(
@@ -197,6 +379,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             host.setOrientationLock(lockOrient)
+            host.setRenderScale(perf.renderScale)
             pipHosts[slot] = host
 
             slotBinding.tvPipAppName.setOnClickListener {
@@ -215,14 +398,13 @@ class MainActivity : AppCompatActivity() {
                 slotBinding.tvPipDpi.text = nextDpi.toString()
                 host.updateDpi(nextDpi)
             }
-            slotBinding.btnPipBack.setOnClickListener {
-                lastFocusedPipSlot = slot
-                host.sendBackKey()
+            slotBinding.btnPipBack.setOnClickListener { sendBackToSlot(slot) }
+            slotBinding.btnPipFullscreen.setOnClickListener { enterPaneFullscreen(slot) }
+            slotBinding.btnPipFullscreen.setOnLongClickListener {
+                host.openOnMainScreen()
+                true
             }
-            slotBinding.btnPipFullscreen.setOnClickListener {
-                lastFocusedPipSlot = slot
-                host.openCurrentFullscreen()
-            }
+            slotBinding.btnPipExitFull.setOnClickListener { exitPaneFullscreen() }
         }
     }
 
@@ -458,6 +640,18 @@ class MainActivity : AppCompatActivity() {
         val h = binding.workspaceContainer.height
         if (w <= 0 || h <= 0) return
 
+        fullscreenSlot?.let { slot ->
+            for (id in 1..3) if (id != slot && slotRoot(id).visibility == View.VISIBLE) {
+                slotRoot(id).visibility = View.INVISIBLE
+            }
+            binding.rightColumn.visibility = View.GONE
+            binding.dividerMain.visibility = View.GONE
+            binding.dividerSub.visibility = View.GONE
+            placeView(slotRoot(slot), 0, 0, w, h)
+            if (syncVirtualDisplays) binding.workspaceContainer.post { pipHosts[slot]?.syncSize() }
+            return
+        }
+
         val mode = prefs.pipLayoutMode
         val div = dpToPx(24)
 
@@ -592,8 +786,13 @@ class MainActivity : AppCompatActivity() {
                     slotBinding?.tvPipAppName?.text = "Chạm để chọn ứng dụng"
                     slotBinding?.pipEmptyState?.visibility = View.VISIBLE
                     slotBinding?.pipTextureView?.visibility = View.GONE
+                } else if (host?.isRunning(pkg) == true) {
+                    // Đang chạy sẵn: chỉ cập nhật, không mở lại
+                    slotBinding?.tvPipAppName?.text = getAppLabelOrPackage(pkg)
+                    host.updateDpi(prefs.getPipDpi(slot))
                 } else if (restoreApps && host?.isSystemCapable == true) {
-                    openInPip(slot, pkg, delayMs = 220L + staggerIdx * 340L)
+                    // Mở lần lượt để máy yếu không phải khởi động nhiều app cùng lúc
+                    openInPip(slot, pkg, delayMs = 220L + staggerIdx * perf.restoreGapMs)
                     staggerIdx++
                 } else {
                     slotBinding?.tvPipAppName?.text = getAppLabelOrPackage(pkg)
@@ -605,9 +804,13 @@ class MainActivity : AppCompatActivity() {
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
     private fun setupDock() {
-        binding.btnDockHome.setOnClickListener { closeAppDrawer() }
+        binding.btnDockHome.setOnClickListener {
+            closeAppDrawer()
+            settingsPanel.close()
+        }
         binding.btnDockMap.setOnClickListener {
             closeAppDrawer()
+            settingsPanel.close()
             openInPip(slotOrder[0], prefs.mapPackage)
         }
         binding.btnDockMusic.setOnClickListener {
@@ -635,11 +838,12 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnDockPipConfig.setOnClickListener {
             closeAppDrawer()
+            settingsPanel.close()
             showPipSettingsDialog()
         }
         binding.btnDockSettings.setOnClickListener {
             closeAppDrawer()
-            showSettingsDialog()
+            if (settingsPanel.isOpen) settingsPanel.close() else settingsPanel.open()
         }
     }
 
@@ -695,6 +899,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupAppDrawer() {
         appAdapter = AppDrawerAdapter(
+            icons = iconLoader,
             onClick = { app ->
                 val targetSlot = pickingPipSlot
                 val callback = onPickedFromSettingsCallback
@@ -707,13 +912,15 @@ class MainActivity : AppCompatActivity() {
             },
             onLongClick = { app -> showPinOptionsDialog(app) }
         )
-        binding.rvApps.layoutManager = GridLayoutManager(this, 6)
+        val columns = (resources.displayMetrics.widthPixels / dpToPx(170)).coerceIn(3, 8)
+        binding.rvApps.layoutManager = GridLayoutManager(this, columns)
+        binding.rvApps.setHasFixedSize(true)
         binding.rvApps.adapter = appAdapter
         binding.btnCloseDrawer.setOnClickListener { closeAppDrawer() }
-        loadInstalledApps()
     }
 
     private fun showAppDrawer(pickSlot: Int?, onPicked: ((String) -> Unit)? = null) {
+        settingsPanel.close()
         pickingPipSlot = pickSlot
         onPickedFromSettingsCallback = onPicked
         binding.tvDrawerTitle.text = if (pickSlot != null) {
@@ -722,7 +929,7 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.all_apps)
         }
         binding.appDrawerOverlay.visibility = View.VISIBLE
-        loadInstalledApps()
+        if (appListStale) loadInstalledApps()
     }
 
     private fun closeAppDrawer() {
@@ -732,6 +939,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadInstalledApps() {
+        appListStale = false
         lifecycleScope.launch {
             val apps = withContext(Dispatchers.IO) {
                 val pm = packageManager
@@ -742,7 +950,7 @@ class MainActivity : AppCompatActivity() {
                         InstalledApp(
                             label = ri.loadLabel(pm).toString(),
                             packageName = ri.activityInfo.packageName,
-                            icon = ri.loadIcon(pm)
+                            component = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
                         )
                     }
                     .sortedBy { it.label.lowercase(Locale.getDefault()) }
@@ -974,10 +1182,14 @@ class MainActivity : AppCompatActivity() {
         binding.tvDockTime.text = timeText
         binding.tvBigClock.text = timeText
 
+        val cal = Calendar.getInstance()
+        val dayKey = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
+        if (dayKey == shownDayKey) return // ngày và âm lịch chỉ tính lại khi sang ngày
+        shownDayKey = dayKey
+
         val rawDate = dateFormat.format(now)
         binding.tvSolarDate.text = rawDate.replaceFirstChar { it.uppercaseChar() }
 
-        val cal = Calendar.getInstance()
         val lunar = LunarCalendarUtil.solarToLunar(
             cal.get(Calendar.DAY_OF_MONTH),
             cal.get(Calendar.MONTH) + 1,
@@ -986,60 +1198,113 @@ class MainActivity : AppCompatActivity() {
         binding.tvLunarDate.text = "Âm lịch: ${lunar.formatShort()}"
     }
 
-    private fun showSettingsDialog() {
-        val dlgBinding = DialogSettingsBinding.inflate(layoutInflater)
-        val probe = SystemProbe.inspect(this)
-        dlgBinding.tvSystemProbeInfo.text = SystemProbe.formatReport(probe)
+    // ---------------------------------------------------------------- SettingsPanel.Actions
 
-        val lic = appInstance.licenseManager.getState()
-        dlgBinding.tvLicenseInfo.text = buildString {
-            appendLine("Gói hiện tại: ${lic.tier}")
-            appendLine("Trạng thái: ${lic.note}")
-            append("Quyền đã mở: ${lic.unlockedFeatures.joinToString { it.key }}")
+    override fun onAppearanceChanged() {
+        applyAppearance()
+        updateClockAndCalendar()
+    }
+
+    override fun onPerformanceChanged() {
+        perf = PerfProfile.resolve(this, prefs)
+        iconLoader.resize(perf.iconCacheKb)
+        pipHosts.values.forEach { it.setRenderScale(perf.renderScale) }
+        gpsTracker.start(perf.gpsIntervalMs)
+        applyAppearance()
+    }
+
+    override fun onPipPrefsChanged() {
+        pipHosts.values.forEach { it.setOrientationLock(prefs.lockPipOrientation) }
+    }
+
+    override fun openPipLayout() {
+        settingsPanel.close()
+        showPipSettingsDialog()
+    }
+
+    override fun pickDockApp(target: SettingsPanel.DockTarget) {
+        showAppDrawer(pickSlot = null) { pkg ->
+            when (target) {
+                SettingsPanel.DockTarget.MAP -> prefs.mapPackage = pkg
+                SettingsPanel.DockTarget.MUSIC -> prefs.musicPackage = pkg
+                SettingsPanel.DockTarget.CAR -> prefs.carInfoPackage = pkg
+            }
+            settingsPanel.open()
         }
+        binding.tvDrawerTitle.text = "Chọn ứng dụng cho ${target.label}"
+    }
 
-        val dialog = AlertDialog.Builder(this)
-            .setView(dlgBinding.root)
-            .create()
+    override fun dockAppLabel(target: SettingsPanel.DockTarget): String {
+        val pkg = when (target) {
+            SettingsPanel.DockTarget.MAP -> prefs.mapPackage
+            SettingsPanel.DockTarget.MUSIC -> prefs.musicPackage
+            SettingsPanel.DockTarget.CAR -> prefs.carInfoPackage
+        }
+        return if (pkg.isBlank()) "Chưa chọn" else getAppLabelOrPackage(pkg)
+    }
 
-        dlgBinding.btnCheckOta.setOnClickListener {
-            dlgBinding.tvOtaStatus.text = "Đang kiểm tra bản cập nhật..."
-            lifecycleScope.launch {
-                when (val res = otaManager.checkForUpdate(prefs.otaChannel)) {
-                    is OtaCheckResult.UpToDate -> {
-                        dlgBinding.tvOtaStatus.text = "Bạn đang dùng bản mới nhất (v${res.currentVersion})."
-                    }
-                    is OtaCheckResult.Error -> {
-                        dlgBinding.tvOtaStatus.text = res.message
-                    }
-                    is OtaCheckResult.UpdateAvailable -> {
-                        val rel = res.release
-                        dlgBinding.tvOtaStatus.text = "Có bản mới v${rel.versionName}:\n${rel.changelog}\nĐang tải..."
-                        val dl = otaManager.downloadAndVerify(rel) { pct ->
-                            runOnUiThread { dlgBinding.tvOtaStatus.text = "Đang tải v${rel.versionName}: $pct%" }
+    override fun performanceReport(): String {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        val mb = 1024L * 1024L
+        val rt = Runtime.getRuntime()
+        val heap = (rt.totalMemory() - rt.freeMemory() + android.os.Debug.getNativeHeapAllocatedSize()) / mb
+        return "Đang dùng: ${perf.mode.label}, độ nét khung ${(perf.renderScale * 100).roundToInt()}%\n" +
+            "RAM máy còn trống: ${info.availMem / mb} / ${info.totalMem / mb} MB\n" +
+            "Launcher đang giữ: khoảng $heap MB (chưa tính đồ hoạ)"
+    }
+
+    override fun freeMemory() {
+        iconLoader.clear()
+        binding.rvApps.recycledViewPool.clear()
+    }
+
+    override fun systemReport(): String = SystemProbe.formatReport(SystemProbe.inspect(this))
+
+    override fun licenseReport(): String {
+        val lic = appInstance.licenseManager.getState()
+        return "Gói: ${lic.tier}\n${lic.note}"
+    }
+
+    override fun checkOta(onStatus: (String) -> Unit) {
+        onStatus("Đang kiểm tra bản cập nhật...")
+        lifecycleScope.launch {
+            when (val res = otaManager.checkForUpdate(prefs.otaChannel)) {
+                is OtaCheckResult.UpToDate -> onStatus("Bạn đang dùng bản mới nhất (v${res.currentVersion}).")
+                is OtaCheckResult.Error -> onStatus(res.message)
+                is OtaCheckResult.UpdateAvailable -> {
+                    val rel = res.release
+                    onStatus("Có bản mới v${rel.versionName}, đang tải...")
+                    var shownPercent = -1
+                    otaManager.downloadAndVerify(rel) { pct ->
+                        if (pct != shownPercent) {
+                            shownPercent = pct
+                            runOnUiThread { onStatus("Đang tải v${rel.versionName}: $pct%") }
                         }
-                        dl.onSuccess { apk ->
-                            if (gpsTracker.currentSpeedKmh > 0) {
-                                dlgBinding.tvOtaStatus.text = "Đã tải xong v${rel.versionName}. Vui lòng dừng xe (0 km/h) để cài đặt an toàn."
-                            } else {
-                                dlgBinding.tvOtaStatus.text = "Đã xác thực SHA-256. Đang khởi chạy cài đặt..."
-                                otaManager.installApk(apk)
-                            }
-                        }.onFailure { err ->
-                            dlgBinding.tvOtaStatus.text = "Lỗi tải OTA: ${err.message}"
+                    }.onSuccess { apk ->
+                        if (gpsTracker.currentSpeedKmh > 0) {
+                            onStatus("Đã tải xong v${rel.versionName}. Dừng xe hẳn rồi bấm Kiểm tra lại để cài.")
+                        } else {
+                            onStatus("Đã tải xong, đang cài đặt...")
+                            otaManager.installApk(apk)
                         }
-                    }
+                    }.onFailure { onStatus("Lỗi tải bản cập nhật: ${it.message}") }
                 }
             }
         }
+    }
 
-        dlgBinding.btnOpenAndroidSettings.setOnClickListener {
-            dialog.dismiss()
-            startActivity(Intent(Settings.ACTION_SETTINGS))
+    override fun openDefaultLauncherSettings() = openSystemScreen(Settings.ACTION_HOME_SETTINGS)
+
+    override fun openNotificationAccess() = openSystemScreen(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+
+    override fun openAndroidSettings() = openSystemScreen(Settings.ACTION_SETTINGS)
+
+    private fun openSystemScreen(action: String) {
+        runCatching { startActivity(Intent(action)) }.onFailure {
+            Toast.makeText(this, "Máy này không có màn cài đặt đó", Toast.LENGTH_SHORT).show()
         }
-
-        dlgBinding.btnCloseSettings.setOnClickListener { dialog.dismiss() }
-        dialog.show()
     }
 
     companion object {
