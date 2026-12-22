@@ -121,20 +121,21 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
-            android:text="Ứng dụng"
+            android:text="Nội dung"
             android:textColor="@color/accent_cyan"
             android:textSize="15sp"
             android:textStyle="bold" />
 
-        <!-- PiP 1 Row -->
         <LinearLayout
+            android:id="@+id/rowSlot1"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_glass_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:padding="12dp">
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -146,67 +147,54 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Khung 1"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/tvSlot1App"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
                     android:maxLines="1"
                     android:text="Chưa chọn"
                     android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
+                    android:textSize="16sp" />
             </LinearLayout>
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSlot1Dpi"
+                style="@style/Widget.May.Button.Neutral"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:text="DPI 240"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="@color/btn_neutral"
-                app:cornerRadius="10dp" />
-
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="DPI 240" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnPickSlot1"
+                style="@style/Widget.May.Button"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:text="Chọn App"
-                android:textAllCaps="false"
-                android:textColor="@color/on_accent"
-                android:textSize="12sp"
-                app:backgroundTint="@color/accent_cyan"
-                app:cornerRadius="10dp" />
-
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="Chọn app" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnClearSlot1"
+                style="@style/Widget.May.Button.Danger"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:text="Xóa"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="#33EF4444"
-                app:cornerRadius="10dp" />
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="Gỡ" />
         </LinearLayout>
 
-        <!-- PiP 2 Row -->
         <LinearLayout
+            android:id="@+id/rowSlot2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_glass_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:padding="12dp">
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -218,67 +206,54 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Khung 2"
-                    android:textColor="@color/accent_green"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/tvSlot2App"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
                     android:maxLines="1"
                     android:text="Chưa chọn"
                     android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
+                    android:textSize="16sp" />
             </LinearLayout>
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSlot2Dpi"
+                style="@style/Widget.May.Button.Neutral"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:text="DPI 240"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="@color/btn_neutral"
-                app:cornerRadius="10dp" />
-
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="DPI 240" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnPickSlot2"
+                style="@style/Widget.May.Button"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:text="Chọn App"
-                android:textAllCaps="false"
-                android:textColor="@color/on_accent"
-                android:textSize="12sp"
-                app:backgroundTint="@color/accent_cyan"
-                app:cornerRadius="10dp" />
-
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="Chọn app" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnClearSlot2"
+                style="@style/Widget.May.Button.Danger"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:text="Xóa"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="#33EF4444"
-                app:cornerRadius="10dp" />
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="Gỡ" />
         </LinearLayout>
 
-        <!-- PiP 3 Row -->
         <LinearLayout
+            android:id="@+id/rowSlot3"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_glass_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:padding="12dp">
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -290,56 +265,87 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Khung 3"
-                    android:textColor="@color/accent_amber"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/tvSlot3App"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
                     android:maxLines="1"
                     android:text="Chưa chọn"
                     android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
+                    android:textSize="16sp" />
             </LinearLayout>
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSlot3Dpi"
+                style="@style/Widget.May.Button.Neutral"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:text="DPI 240"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="@color/btn_neutral"
-                app:cornerRadius="10dp" />
-
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="DPI 240" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnPickSlot3"
+                style="@style/Widget.May.Button"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:text="Chọn App"
-                android:textAllCaps="false"
-                android:textColor="@color/on_accent"
-                android:textSize="12sp"
-                app:backgroundTint="@color/accent_cyan"
-                app:cornerRadius="10dp" />
-
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="Chọn app" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnClearSlot3"
+                style="@style/Widget.May.Button.Danger"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:text="Xóa"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="#33EF4444"
-                app:cornerRadius="10dp" />
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="Gỡ" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/rowColumn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_glass_card"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Cột tiện ích"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvColumnCards"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:text="Chưa chọn"
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnColumnEdit"
+                style="@style/Widget.May.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:text="Chọn tiện ích" />
         </LinearLayout>
 
         <!-- Orientation Lock Toggle -->
@@ -374,35 +380,25 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnResetPipOrder"
+                style="@style/Widget.May.Button.Neutral"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:layout_marginEnd="10dp"
-                android:text="Đặt lại vị trí"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                app:backgroundTint="#26F59E0B"
-                app:cornerRadius="12dp" />
-
+                android:layout_marginStart="8dp"
+                android:text="Đặt lại vị trí" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnClosePipSettings"
+                style="@style/Widget.May.Button.Neutral"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:layout_marginEnd="10dp"
-                android:text="Đóng"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                app:backgroundTint="@color/btn_neutral"
-                app:cornerRadius="12dp" />
-
+                android:layout_marginStart="8dp"
+                android:text="Đóng" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnApplyPipSettings"
+                style="@style/Widget.May.Button"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:text="Áp dụng"
-                android:textAllCaps="false"
-                android:textColor="@color/on_accent"
-                app:backgroundTint="@color/accent_cyan"
-                app:cornerRadius="12dp" />
+                android:layout_marginStart="8dp"
+                android:text="Áp dụng" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

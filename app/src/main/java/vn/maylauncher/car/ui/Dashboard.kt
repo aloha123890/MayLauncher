@@ -21,7 +21,6 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -48,25 +47,34 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Màn phụ: ẩn các khung app, chỉ còn ảnh nền và những thẻ người dùng tự đặt.
- * Thẻ đặt tự do theo bước lưới mịn [COLS] x [ROWS], được phép chồng lên nhau (ví dụ giờ đè lên ảnh xe).
+ * Một vùng đặt thẻ tự do. Dùng cho hai nơi: màn phụ và cột tiện ích cạnh các khung app (xem [Zone]).
+ * Thẻ đặt theo bước lưới mịn, được phép chồng lên nhau (ví dụ giờ đè lên ảnh xe).
  * Mỗi thẻ có khung, màu chữ và cỡ riêng.
  */
 class Dashboard(
+    private val zone: Zone,
     private val container: FrameLayout,
+    pickerHost: FrameLayout,
     private val prefs: LauncherPrefs,
     private val tpms: TpmsHub,
     private val scope: CoroutineScope,
     private val actions: Actions
 ) {
-    enum class Card(val id: String, val label: String, val w: Int, val h: Int) {
-        CLOCK("clock", "Đồng hồ và ngày", 16, 9),
-        SPEED("speed", "Tốc độ", 8, 9),
-        WEATHER("weather", "Thời tiết", 18, 8),
-        CALENDAR("calendar", "Lịch tháng", 16, 20),
-        MUSIC("music", "Nhạc", 16, 11),
-        NOTIFICATIONS("notifications", "Thông báo", 16, 14),
-        TPMS("tpms", "Áp suất lốp", 16, 13)
+    /** [cols] x [rows]: số bước lưới. */
+    enum class Zone(val cols: Int, val rows: Int, val title: String) {
+        SCREEN(48, 32, "Thêm vào màn phụ"),
+        COLUMN(24, 48, "Chọn tiện ích cho cột")
+    }
+
+    /** [w], [h]: cỡ ban đầu trên màn phụ. [colH]: chiều cao ban đầu ở cột, rộng thì vừa cột. */
+    enum class Card(val id: String, val label: String, val w: Int, val h: Int, val colH: Int) {
+        CLOCK("clock", "Đồng hồ và ngày", 16, 9, 11),
+        SPEED("speed", "Tốc độ", 8, 9, 10),
+        WEATHER("weather", "Thời tiết", 18, 8, 9),
+        CALENDAR("calendar", "Lịch tháng", 16, 20, 25),
+        MUSIC("music", "Nhạc", 16, 11, 14),
+        NOTIFICATIONS("notifications", "Thông báo", 16, 14, 18),
+        TPMS("tpms", "Áp suất lốp", 16, 13, 14)
     }
 
     /**
@@ -77,6 +85,9 @@ class Dashboard(
         val key: String, var x: Int, var y: Int, var w: Int, var h: Int,
         var framed: Boolean = false, var tone: String = "a", var scale: Int = 100, var data: String = ""
     ) {
+        /** Màu chữ đang dùng, để biết khi nào phải dựng lại vì ảnh nền phía sau đã khác. */
+        var night: Boolean? = null
+        val isPicture: Boolean get() = key == "image" || key == "car"
         val widgetId: Int? get() = if (key.length > 1 && key[0] == 'w') key.drop(1).toIntOrNull() else null
 
         fun hits(ox: Int, oy: Int, ow: Int, oh: Int): Boolean =
@@ -96,6 +107,7 @@ class Dashboard(
         fun solarText(): String
         fun lunarText(): String
         fun speed(): Int
+        fun hasGpsFix(): Boolean
         fun loadWeather(onReady: (WeatherNow?) -> Unit)
         fun chooseWeatherPlace()
         fun openCalendar(anchor: View)
@@ -103,9 +115,9 @@ class Dashboard(
         fun openNotificationAccess()
         fun widgetView(id: Int, widthDp: Int, heightDp: Int): View?
         fun widgetProviders(): List<Pair<AppWidgetProviderInfo, String>>
-        fun addWidget(info: AppWidgetProviderInfo)
+        fun addWidget(info: AppWidgetProviderInfo, target: Dashboard)
         fun deleteWidget(id: Int)
-        fun pickCardImage()
+        fun pickCardImage(target: Dashboard)
         fun pickAppFor(onPicked: (String) -> Unit)
         fun openApp(pkg: String)
         fun openWallpaperSettings()
@@ -122,6 +134,7 @@ class Dashboard(
     private var solar: TextView? = null
     private var lunar: TextView? = null
     private var speed: TextView? = null
+    private var speedUnit: TextView? = null
     private var art: ImageView? = null
     private var song: TextView? = null
     private var artist: TextView? = null
@@ -135,12 +148,24 @@ class Dashboard(
     private var board: FrameLayout? = null
     private var toolbar: View? = null
     private var selected: Cell? = null
+    private var replacing: Cell? = null
+    private var dragging = false
     private var gridW = 0
     private var gridH = 0
     var isEditing = false
         private set
 
-    private val picker = WidgetPicker(container, scope) { rebuild() }
+    private val picker = WidgetPicker(pickerHost, scope) { rebuild() }
+
+    private val toneRunnable = Runnable { retone() }
+
+    init {
+        // Vị trí thật chỉ biết sau khi bố cục xong, lúc đó mới chọn đúng màu chữ theo ảnh nền
+        container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            container.removeCallbacks(toneRunnable)
+            container.postDelayed(toneRunnable, 120L)
+        }
+    }
 
     private val noticeRunnable = Runnable { renderNotices() }
     private val noticeListener: () -> Unit = {
@@ -155,16 +180,48 @@ class Dashboard(
         gridH = height
         isEditing = edit
         cells.clear()
-        cells.addAll(load(prefs))
+        cells.addAll(load(prefs, zone))
         container.visibility = View.VISIBLE
         MayNotificationListenerService.listeners.add(noticeListener)
         rebuild()
     }
 
+    /** Đổi cỡ vùng (kéo vách ngăn, đổi bố cục) mà không phải dựng lại thẻ. */
+    fun resize(width: Int, height: Int) {
+        if (!isOpen || (width == gridW && height == gridH)) return
+        gridW = width
+        gridH = height
+        for ((cell, holder) in holders) holder.layoutParams = params(cell)
+        redraw()
+        showToolbar()
+    }
+
+    /** Vẽ lại mặt kính của các thẻ có khung khi vị trí hoặc ảnh nền đổi. */
+    fun redraw() = holders.values.forEach { it.getChildAt(0)?.invalidate() }
+
+    /** Dựng lại với màu, ảnh nền và dữ liệu mới. */
+    fun refresh() {
+        if (!picker.isOpen) rebuild()
+    }
+
+    fun stopEditing() {
+        picker.close()
+        setEditing(false)
+    }
+
+    private fun retone() {
+        if (!isOpen || dragging) return
+        for (cell in cells.toList()) {
+            if (cell.night != null && cell.night != wantsNight(cell)) refreshCell(cell)
+        }
+    }
+
     fun close() {
         MayNotificationListenerService.listeners.remove(noticeListener)
         container.removeCallbacks(noticeRunnable)
+        container.removeCallbacks(toneRunnable)
         isEditing = false
+        dragging = false
         selected = null
         container.visibility = View.GONE
         picker.close()
@@ -204,6 +261,7 @@ class Dashboard(
         solar = null
         lunar = null
         speed = null
+        speedUnit = null
         art = null
         song = null
         artist = null
@@ -245,7 +303,7 @@ class Dashboard(
     /** Đổ dữ liệu đang có vào các thẻ vừa dựng. */
     private fun fill() {
         onTime()
-        onSpeed(actions.speed())
+        onSpeed(actions.speed(), actions.hasGpsFix())
         onMedia(actions.currentMedia())
         renderNotices()
         lastWeather?.let { renderWeather(it) }
@@ -275,7 +333,7 @@ class Dashboard(
     private fun wantsNight(cell: Cell): Boolean = when (cell.tone) {
         "l" -> true
         "d" -> false
-        else -> if (cell.framed) !prefs.lightTheme else {
+        else -> if (cell.framed || cell.isPicture || cell.widgetId != null) !prefs.lightTheme else {
             val at = IntArray(2)
             container.getLocationInWindow(at)
             val p = params(cell)
@@ -296,8 +354,8 @@ class Dashboard(
     }
 
     private fun params(cell: Cell): FrameLayout.LayoutParams {
-        val cw = gridW / COLS.toFloat()
-        val ch = gridH / ROWS.toFloat()
+        val cw = gridW / zone.cols.toFloat()
+        val ch = gridH / zone.rows.toFloat()
         val left = (cell.x * cw).roundToInt()
         val top = (cell.y * ch).roundToInt()
         return FrameLayout.LayoutParams(
@@ -310,6 +368,7 @@ class Dashboard(
 
     private fun contentOf(cell: Cell): View {
         val night = wantsNight(cell)
+        cell.night = night
         frameless = !cell.framed
         val view = within(contextFor(night, cell.scale)) {
             val id = cell.widgetId
@@ -390,6 +449,7 @@ class Dashboard(
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    dragging = true
                     startX = event.rawX
                     startY = event.rawY
                     from = if (resize) intArrayOf(cell.w, cell.h) else intArrayOf(cell.x, cell.y)
@@ -400,20 +460,21 @@ class Dashboard(
                     val dy = event.rawY - startY
                     if (!moved && abs(dx) < slop && abs(dy) < slop) return true
                     moved = true
-                    val sx = (dx * COLS / gridW).roundToInt()
-                    val sy = (dy * ROWS / gridH).roundToInt()
+                    val sx = (dx * zone.cols / gridW).roundToInt()
+                    val sy = (dy * zone.rows / gridH).roundToInt()
                     if (resize) {
-                        cell.w = (from[0] + sx).coerceIn(4, COLS - cell.x)
-                        cell.h = (from[1] + sy).coerceIn(3, ROWS - cell.y)
+                        cell.w = (from[0] + sx).coerceIn(4, zone.cols - cell.x)
+                        cell.h = (from[1] + sy).coerceIn(3, zone.rows - cell.y)
                     } else {
-                        cell.x = (from[0] + sx).coerceIn(0, COLS - cell.w)
-                        cell.y = (from[1] + sy).coerceIn(0, ROWS - cell.h)
+                        cell.x = (from[0] + sx).coerceIn(0, zone.cols - cell.w)
+                        cell.y = (from[1] + sy).coerceIn(0, zone.rows - cell.h)
                     }
                     holders[cell]?.layoutParams = params(cell)
                     if (cell.framed) (holders[cell]?.getChildAt(0))?.invalidate()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val changed = moved
+                    dragging = false
                     // Dựng lại sau khi xong lượt chạm, vì view đang nhận chạm sẽ bị thay
                     container.post {
                         if (!isEditing) return@post
@@ -441,25 +502,29 @@ class Dashboard(
         toolbar?.let { root.removeView(it) }
         toolbar = null
         if (!isEditing) return
-        val bar = LinearLayout(base)
-        bar.setPadding(dp(8), dp(8), 0, dp(8))
+        val views = ArrayList<View>()
         fun button(label: String, active: Boolean = false, onClick: () -> Unit) {
             val view = text(15f, if (active) R.color.on_accent else R.color.text_primary, true)
             view.text = label
             view.gravity = Gravity.CENTER
-            view.setPadding(dp(18), 0, dp(18), 0)
+            view.setPadding(dp(16), 0, dp(16), 0)
             view.background = Glass.button(base, active, 20f)
             view.setOnClickListener { onClick() }
-            bar.addView(view, LinearLayout.LayoutParams(WRAP, dp(48)).apply { marginEnd = dp(8) })
+            views.add(view)
         }
         val cell = selected
         if (cell == null) {
-            button("Thêm") { showPicker() }
+            if (cells.isNotEmpty()) views.add(text(14f, R.color.text_secondary, false).apply {
+                text = "Chạm một thẻ để đổi"
+                gravity = Gravity.CENTER
+                setPadding(dp(10), 0, dp(6), 0)
+            })
+            button("Thêm") { showPicker(null) }
             button("Hình nền") { actions.openWallpaperSettings() }
         } else {
-            val picture = cell.key == "image" || cell.key == "car"
+            button("Đổi thẻ") { showPicker(cell) }
             button(if (cell.framed) "Bỏ khung" else "Thêm khung") { change(cell) { framed = !framed } }
-            if (!picture && cell.widgetId == null) {
+            if (!cell.isPicture && cell.widgetId == null) {
                 val name = when (cell.tone) {
                     "l" -> "Chữ trắng"
                     "d" -> "Chữ đen"
@@ -481,13 +546,33 @@ class Dashboard(
         }
         button("Xong", active = true) { setEditing(false) }
 
-        val frame = HorizontalScrollView(base)
-        frame.isHorizontalScrollBarEnabled = false
+        val bar = LinearLayout(base)
+        bar.orientation = LinearLayout.VERTICAL
+        bar.setPadding(dp(8), dp(8), 0, 0)
+        fun newLine() = LinearLayout(base).also { bar.addView(it, LinearLayout.LayoutParams(WRAP, WRAP)) }
+        val room = gridW - dp(24)
+        var line = newLine()
+        var used = 0
+        for (view in views) {
+            view.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val need = view.measuredWidth + dp(8)
+            if (used > 0 && used + need > room) {
+                line = newLine()
+                used = 0
+            }
+            line.addView(view, LinearLayout.LayoutParams(WRAP, dp(46)).apply {
+                marginEnd = dp(8)
+                bottomMargin = dp(8)
+            })
+            used += need
+        }
+        val frame = FrameLayout(base)
         frame.background = Glass.plain(base, GlassStyle.PANEL, 26f)
         frame.clipToOutline = true
+        frame.isClickable = true
         frame.addView(bar)
         // Thẻ đang chọn nằm phía dưới thì đưa thanh lên trên cho khỏi che
-        val low = cell != null && cell.y + cell.h > ROWS * 3 / 4
+        val low = cell != null && cell.y + cell.h / 2 > zone.rows / 2
         val gravity = (if (low) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL
         root.addView(frame, FrameLayout.LayoutParams(WRAP, WRAP, gravity).apply {
             topMargin = dp(12)
@@ -507,46 +592,61 @@ class Dashboard(
         cells.remove(cell)
         selected = null
         save()
-        cell.widgetId?.let { actions.deleteWidget(it) }
-        if (cell.key == "image") CardImages.delete(base, cell.data)
+        discard(cell)
         rebuild()
     }
 
+    /** Dọn widget hoặc ảnh đi kèm thẻ vừa bỏ. */
+    private fun discard(cell: Cell) {
+        cell.widgetId?.let { actions.deleteWidget(it) }
+        if (cell.key == "image") CardImages.delete(base, cell.data)
+    }
+
     private fun save() {
-        prefs.dashLayout = cells.joinToString(";") { it.encode() }.ifEmpty { "-" }
+        val value = cells.joinToString(";") { it.encode() }.ifEmpty { "-" }
+        if (zone == Zone.SCREEN) prefs.dashLayout = value else prefs.columnLayout = value
         actions.onDashboardLayoutChanged()
     }
 
     // ---------------------------------------------------------------- Thêm thẻ
 
-    private fun showPicker() {
+    /** Cỡ ban đầu theo vùng: màn phụ rộng, cột thì hẹp và cao. */
+    private fun make(key: String, w: Int, h: Int, colW: Int, colH: Int, data: String = ""): Cell =
+        if (zone == Zone.SCREEN) Cell(key, 0, 0, w, h, data = data)
+        else Cell(key, 0, 0, colW, colH, scale = 90, data = data)
+
+    private fun make(card: Card): Cell = make(card.id, card.w, card.h, zone.cols, card.colH)
+
+    /** [target]: thẻ sẽ được thay tại chỗ; null là thêm thẻ mới. */
+    private fun showPicker(target: Cell?) {
+        replacing = target
         val mine = "May Launcher"
         val entries = ArrayList<WidgetPicker.Entry>()
         for (card in Card.values()) {
             if (cells.any { it.key == card.id }) continue
             val shot = snapshot(card)
-            entries.add(WidgetPicker.Entry(card.label, mine, null, { shot }) { add(Cell(card.id, 0, 0, card.w, card.h)) })
+            entries.add(WidgetPicker.Entry(card.label, mine, null, { shot }) { add(make(card)) })
         }
         // Chụp hình xem trước đã dựng các thẻ tạm nên phải nối lại dữ liệu với thẻ thật
         entries.add(WidgetPicker.Entry("Xe của tôi", mine, null, { ContextCompat.getDrawable(it, R.drawable.car_blue) }) {
-            add(Cell("car", 0, 0, 24, 13, data = "blue"))
+            add(make("car", 24, 13, 24, 11, "blue"))
         })
         entries.add(WidgetPicker.Entry("Ảnh từ máy", "Ảnh xe, logo, ảnh gia đình...", null, { icon(R.drawable.ic_image) }) {
-            actions.pickCardImage()
+            actions.pickCardImage(this)
         })
         entries.add(WidgetPicker.Entry("Dòng chữ", "Tên, câu yêu thích", null, { textSample() }) {
-            askText("") { value -> add(Cell("text", 0, 0, 20, 6, data = value)) }
+            askText("") { value -> add(make("text", 20, 6, 24, 6, value)) }
         })
         entries.add(WidgetPicker.Entry("Lối tắt ứng dụng", mine, null, { icon(R.drawable.ic_dock_apps) }) {
-            actions.pickAppFor { pkg -> add(Cell("app", 0, 0, 6, 7, data = pkg)) }
+            actions.pickAppFor { pkg -> add(make("app", 6, 7, 8, 9, pkg)) }
         })
         for ((info, appName) in actions.widgetProviders()) {
             val label = info.loadLabel(base.packageManager).orEmpty()
             entries.add(WidgetPicker.Entry(label, appName, info, { c ->
                 info.loadPreviewImage(c, 0) ?: info.loadIcon(c, c.resources.displayMetrics.densityDpi)
-            }) { actions.addWidget(info) })
+            }) { actions.addWidget(info, this) })
         }
-        picker.open(entries)
+        picker.open(if (target == null) zone.title else "Đổi thẻ", entries)
     }
 
     private fun icon(res: Int): Drawable? = ContextCompat.getDrawable(contextFor(true, 150), res)
@@ -568,10 +668,11 @@ class Dashboard(
 
     /** Hình xem trước là chính thẻ đó với dữ liệu đang có. */
     private fun snapshot(card: Card): Drawable? = runCatching {
-        val w = gridW * card.w / COLS
-        val h = gridH * card.h / ROWS
+        val size = make(card)
+        val w = gridW * size.w / zone.cols
+        val h = gridH * size.h / zone.rows
         frameless = true
-        val view = within(contextFor(true, 100)) { build(card) }
+        val view = within(contextFor(true, size.scale)) { build(card) }
         frameless = false
         fill()
         if (card == Card.WEATHER && lastWeather == null) renderWeather(null)
@@ -588,8 +689,20 @@ class Dashboard(
     }.getOrNull().also { frameless = false }
 
     private fun add(cell: Cell) {
-        placeFree(cell)
-        cells.add(cell)
+        val old = replacing?.takeIf { it in cells }
+        replacing = null
+        if (old != null) {
+            cell.x = old.x
+            cell.y = old.y
+            cell.w = old.w
+            cell.h = old.h
+            cell.framed = old.framed
+            cells[cells.indexOf(old)] = cell
+            discard(old)
+        } else {
+            placeFree(cell)
+            cells.add(cell)
+        }
         save()
         selected = if (isEditing) cell else null
         rebuild()
@@ -597,8 +710,8 @@ class Dashboard(
 
     /** Tìm chỗ trống trước; màn đã kín thì đặt giữa, người dùng tự kéo. */
     private fun placeFree(cell: Cell) {
-        for (y in 0..ROWS - cell.h) {
-            for (x in 0..COLS - cell.w) {
+        for (y in 0..zone.rows - cell.h) {
+            for (x in 0..zone.cols - cell.w) {
                 if (cells.none { it.hits(x, y, cell.w, cell.h) }) {
                     cell.x = x
                     cell.y = y
@@ -606,18 +719,18 @@ class Dashboard(
                 }
             }
         }
-        cell.x = (COLS - cell.w) / 2
-        cell.y = (ROWS - cell.h) / 2
+        cell.x = (zone.cols - cell.w) / 2
+        cell.y = (zone.rows - cell.h) / 2
     }
 
-    fun addWidgetId(id: Int) = addFromOutside(Cell("w$id", 0, 0, 16, 11))
+    fun addWidgetId(id: Int) = addFromOutside(make("w$id", 16, 11, 24, 14))
 
-    fun addImage(name: String) = addFromOutside(Cell("image", 0, 0, 22, 14, data = name))
+    fun addImage(name: String) = addFromOutside(make("image", 22, 14, 24, 14, name))
 
     private fun addFromOutside(cell: Cell) {
         if (!isOpen) {
             cells.clear()
-            cells.addAll(load(prefs))
+            cells.addAll(load(prefs, zone))
         }
         add(cell)
     }
@@ -648,16 +761,27 @@ class Dashboard(
         lunar?.text = actions.lunarText()
     }
 
-    fun onSpeed(kmh: Int) {
+    fun onSpeed(kmh: Int, hasFix: Boolean) {
         speed?.text = kmh.toString()
+        speedUnit?.text = if (hasFix) "km/h" else "Đang tìm GPS"
     }
 
     fun onMedia(info: MediaInfo?) {
+        val locked = info == null && !actions.hasNotificationAccess()
         song?.text = info?.title ?: base.getString(R.string.no_media_playing)
-        artist?.text = info?.artist.orEmpty()
+        artist?.let {
+            it.text = if (locked) base.getString(R.string.grant_media_access) else info?.artist.orEmpty()
+            it.setTextColor(ContextCompat.getColor(it.context, if (locked) R.color.accent_cyan else R.color.text_secondary))
+        }
         val cover = info?.albumArt
         if (cover != null) art?.setImageBitmap(cover) else art?.setImageResource(R.drawable.ic_music)
         play?.setImageResource(if (info?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play)
+    }
+
+    /** Gọi khi quay lại launcher: quyền đọc nhạc và thông báo có thể vừa được bật. */
+    fun onAccessChanged() {
+        onMedia(actions.currentMedia())
+        renderNotices()
     }
 
     fun refreshWeather() {
@@ -735,7 +859,9 @@ class Dashboard(
         kmh.includeFontPadding = false
         speed = kmh
         box.addView(kmh, LinearLayout.LayoutParams(WRAP, WRAP))
-        box.addView(text(16f, R.color.text_secondary, true).apply { text = "km/h" }, LinearLayout.LayoutParams(WRAP, WRAP))
+        val unit = text(16f, R.color.text_secondary, true)
+        speedUnit = unit
+        box.addView(unit, LinearLayout.LayoutParams(WRAP, WRAP))
         return box
     }
 
@@ -829,6 +955,7 @@ class Dashboard(
         artist = by
         names.addView(title)
         names.addView(by)
+        names.setOnClickListener { if (!actions.hasNotificationAccess()) actions.openNotificationAccess() }
         top.addView(names, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(14) })
         box.addView(top, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
@@ -964,17 +1091,25 @@ class Dashboard(
     companion object {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-        private const val COLS = 48
-        private const val ROWS = 32
         private val CARS = listOf("blue", "red", "white", "gray")
 
         private const val DEFAULT =
             "clock,1,1,18,9,0,a,120,;speed,20,1,9,9,0,a,120,;weather,31,1,16,8,0,a,100,;" +
                 "car,3,10,27,13,0,a,100,blue;music,1,24,17,8,0,a,90,;tpms,31,19,16,13,0,a,90,"
 
-        private fun load(prefs: LauncherPrefs): List<Cell> {
+        /** Giờ, ngày và Wi-Fi đã có chỗ cố định trên dock nên cột không lặp lại đồng hồ. */
+        private const val COLUMN_DEFAULT =
+            "weather,0,1,24,10,0,a,90,;speed,0,13,24,11,0,a,100,;music,0,28,24,17,0,a,100,"
+        private const val COLUMN_DEFAULT_TPMS =
+            "weather,0,0,24,9,0,a,90,;speed,0,10,24,10,0,a,90,;music,0,21,24,13,0,a,90,;tpms,0,35,24,13,0,a,90,"
+
+        private fun source(prefs: LauncherPrefs, zone: Zone): String =
+            if (zone == Zone.SCREEN) prefs.dashLayout.ifBlank { DEFAULT }
+            else prefs.columnLayout.ifBlank { if (prefs.tpmsInColumn) COLUMN_DEFAULT_TPMS else COLUMN_DEFAULT }
+
+        private fun load(prefs: LauncherPrefs, zone: Zone): List<Cell> {
             val out = ArrayList<Cell>()
-            for (part in prefs.dashLayout.ifBlank { DEFAULT }.split(";")) {
+            for (part in source(prefs, zone).split(";")) {
                 val p = part.split(",")
                 val n = p.drop(1).take(4).mapNotNull { it.toIntOrNull() }
                 if (n.size != 4) continue
@@ -995,8 +1130,19 @@ class Dashboard(
             return out
         }
 
-        fun has(prefs: LauncherPrefs, card: Card): Boolean = load(prefs).any { it.key == card.id }
+        fun has(prefs: LauncherPrefs, zone: Zone, card: Card): Boolean = load(prefs, zone).any { it.key == card.id }
 
-        fun hasWidgets(prefs: LauncherPrefs): Boolean = load(prefs).any { it.widgetId != null }
+        fun hasWidgets(prefs: LauncherPrefs): Boolean =
+            Zone.values().any { zone -> load(prefs, zone).any { it.widgetId != null } }
+
+        /** Tên các thẻ đang đặt, để hiện trong mục bố cục. */
+        fun summary(prefs: LauncherPrefs, zone: Zone): String = load(prefs, zone).joinToString(", ") { cell ->
+            when (cell.key) {
+                "car", "image" -> "Ảnh"
+                "text" -> "Dòng chữ"
+                "app" -> "Lối tắt"
+                else -> Card.values().firstOrNull { it.id == cell.key }?.label ?: "Widget"
+            }
+        }.ifEmpty { "Chưa có thẻ" }
     }
 }

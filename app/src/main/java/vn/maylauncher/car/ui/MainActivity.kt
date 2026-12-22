@@ -12,9 +12,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -93,12 +91,15 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     private lateinit var controlCenter: ControlCenter
     private lateinit var calendarPopup: CalendarPopup
     private lateinit var dashboard: Dashboard
+    /** Cột tiện ích cạnh các khung app. */
+    private lateinit var column: Dashboard
+    private lateinit var statusStrip: StatusStrip
     private lateinit var dockBar: DockBar
     private val tpms by lazy { TpmsHub(applicationContext) }
     private val weather by lazy { WeatherSource(applicationContext, prefs) }
     private val widgetHost by lazy { AppWidgetHost(applicationContext, WIDGET_HOST_ID) }
     private var pendingWidget = 0
-    private var columnTpms: View? = null
+    private var pendingBoard: Dashboard? = null // vùng đang chờ widget hoặc ảnh từ màn khác trả về
     private lateinit var perf: PerfProfile
 
     private var fullscreenSlot: Int? = null
@@ -107,6 +108,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     private var appListStale = true
     private var lastBackSentAt = 0L
     private var shownDayKey = -1
+    private var timeText = ""
+    private var solarDate = ""
+    private var lunarDate = ""
+    private var gpsFix = false
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -151,12 +156,13 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         iconLoader = IconLoader(this, lifecycleScope, perf.iconCacheKb)
         settingsPanel = SettingsPanel(binding.settingsOverlay, prefs, this)
         calendarPopup = CalendarPopup(binding.calendarOverlay)
-        listOf(binding.tvBigClock, binding.tvSolarDate, binding.tvLunarDate, binding.tvDockTime).forEach {
-            it.setOnClickListener { view ->
-                calendarPopup.open(if (view === binding.tvDockTime) view else binding.tvLunarDate)
-            }
-        }
-        dashboard = Dashboard(binding.dashboardOverlay, prefs, tpms, lifecycleScope, this)
+        dashboard = Dashboard(
+            Dashboard.Zone.SCREEN, binding.dashboardOverlay, binding.pickerOverlay, prefs, tpms, lifecycleScope, this
+        )
+        column = Dashboard(
+            Dashboard.Zone.COLUMN, binding.columnBoard, binding.pickerOverlay, prefs, tpms, lifecycleScope, this
+        )
+        statusStrip = StatusStrip(this, onTime = { calendarPopup.open(it) }, onNetwork = { controlCenter.openWifi() })
         dockBar = DockBar(
             binding.rvDock, prefs,
             icons = { iconLoader },
@@ -165,7 +171,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             onAdd = { showDockAdd() }
         )
         applyDockPosition()
-        applyColumnTpms()
         controlCenter = ControlCenter(
             binding.controlOverlay,
             hasNotificationAccess = { mediaBridge.hasNotificationAccess() },
@@ -211,8 +216,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         clockHandler.removeCallbacks(clockTick)
         clockHandler.post(clockTick)
         mediaBridge.start()
-        binding.btnGrantMediaAccess.visibility =
-            if (mediaBridge.hasNotificationAccess()) View.GONE else View.VISIBLE
+        dashboard.onAccessChanged()
+        column.onAccessChanged()
         gpsTracker.start(perf.gpsIntervalMs)
     }
 
@@ -222,10 +227,13 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         // Đầu thu lốp là phần phụ: có lỗi cũng không được làm hỏng launcher
         runCatching { updateTpmsPower() }.onFailure { Log.w("MayLauncher", "TPMS start failed", it) }
         dashboard.refreshWeather()
+        column.refreshWeather()
+        statusStrip.start()
     }
 
     override fun onStop() {
         super.onStop()
+        statusStrip.stop()
         runCatching { widgetHost.stopListening() }
     }
 
@@ -241,6 +249,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         settingsPanel.close()
         controlCenter.close()
         calendarPopup.close()
+        dashboard.stopEditing()
+        column.stopEditing()
         exitPaneFullscreen()
     }
 
@@ -256,6 +266,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         clockHandler.removeCallbacks(hudHideRunnable)
         controlCenter.close()
         dashboard.close()
+        column.close()
         tpms.stop()
         runCatching { unregisterReceiver(packageReceiver) }
         pipHosts.values.forEach { it.destroy() }
@@ -283,6 +294,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             if (!dashboard.onBack()) closeDashboard()
             return
         }
+        if (column.isOpen && column.onBack()) return
         // Phím Back vừa gửi vào khung có thể dội ngược lại launcher trên Android 9
         if (SystemClock.uptimeMillis() - lastBackSentAt < 600L) return
         if (fullscreenSlot != null) {
@@ -306,18 +318,11 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         timeFormat = SimpleDateFormat(if (prefs.use24Hour) "HH:mm" else "h:mm", Locale.getDefault())
 
         binding.leftDock.background = Glass.surface(binding.leftDock, GlassStyle.DOCK, 22f)
-        binding.cardSpeedClock.background = Glass.surface(binding.cardSpeedClock, GlassStyle.CARD, 22f)
-        binding.cardMedia.background = Glass.surface(binding.cardMedia, GlassStyle.CARD, 22f)
+        binding.statusBar.background = Glass.surface(binding.statusBar, GlassStyle.DOCK, 18f)
         binding.appDrawerOverlay.background = Glass.surface(binding.appDrawerOverlay, GlassStyle.PANEL, 28f)
         binding.tvResizeHud.background = Glass.surface(binding.tvResizeHud, GlassStyle.PANEL, 24f)
         dockBar.refresh()
         binding.btnCloseDrawer.background = Glass.button(this)
-        binding.btnMediaPrev.background = Glass.button(this, radiusDp = 26f)
-        binding.btnMediaNext.background = Glass.button(this, radiusDp = 26f)
-        binding.btnMediaPlayPause.background = Glass.button(this, active = true, radiusDp = 31f)
-        binding.btnMediaPlayPause.imageTintList = ColorStateList.valueOf(Color.WHITE)
-        binding.ivAlbumArt.background = Glass.plain(this, GlassStyle.BUTTON, 18f)
-        binding.ivAlbumArt.clipToOutline = true
 
         for (slot in listOf(binding.pipSlot1, binding.pipSlot2, binding.pipSlot3)) {
             if (slot.root !== fullscreenSlot?.let { slotRoot(it) }) {
@@ -352,6 +357,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             Glass.setFrost(loaded.frost, w, h)
             binding.rootContainer.background = BitmapDrawable(resources, loaded.sharp)
             redrawGlass()
+            column.refresh()
             if (dashboard.isOpen) reopenDashboard()
         }
     }
@@ -359,10 +365,11 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     /** Vẽ lại các mặt kính khi nền hoặc vị trí của chúng đổi, để phần nhoè khớp với ảnh nền. */
     private fun redrawGlass() {
         listOf(
-            binding.leftDock, binding.cardSpeedClock, binding.cardMedia, binding.appDrawerOverlay,
+            binding.leftDock, binding.statusBar, binding.appDrawerOverlay,
             binding.pipSlot1.root, binding.pipSlot2.root, binding.pipSlot3.root,
             binding.pipSlot1.pipCorners, binding.pipSlot2.pipCorners, binding.pipSlot3.pipCorners
         ).forEach { it.invalidate() }
+        column.redraw()
         if (settingsPanel.isOpen) binding.settingsOverlay.getChildAt(0)?.invalidate()
     }
 
@@ -385,6 +392,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         (pane.pipViewportContainer.layoutParams as ViewGroup.MarginLayoutParams).topMargin = 0
         pane.pipCorners.visibility = View.GONE
         binding.leftDock.visibility = View.GONE
+        binding.statusBar.visibility = View.GONE
         binding.rootContainer.setPadding(0, 0, 0, 0)
         layoutWorkspace(syncVirtualDisplays = true)
     }
@@ -403,6 +411,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         val rootPad = dpToPx(8)
         binding.rootContainer.setPadding(rootPad, rootPad, rootPad, rootPad)
         binding.leftDock.visibility = View.VISIBLE
+        binding.statusBar.visibility = if (prefs.statusPlace == "top") View.VISIBLE else View.GONE
         layoutWorkspace(syncVirtualDisplays = true)
     }
 
@@ -809,8 +818,12 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             }
         }
 
-        // Cột tiện ích đã có đồng hồ lớn thì không lặp lại giờ trên dock
-        binding.tvDockTime.visibility = if (mode.showWidgets) View.GONE else View.VISIBLE
+        if (mode.showWidgets) {
+            val lp = widgetView.layoutParams
+            if (column.isOpen) column.resize(lp.width, lp.height) else column.open(lp.width, lp.height)
+        } else if (column.isOpen) {
+            column.close()
+        }
 
         if (syncVirtualDisplays) {
             binding.workspaceContainer.post {
@@ -992,8 +1005,33 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             if (bottom) LinearLayout.LayoutParams(0, match, 1f) else LinearLayout.LayoutParams(match, 0, 1f)
         dockBar.setHorizontal(bottom)
 
+        val onTop = prefs.statusPlace == "top"
+        val inDock = prefs.statusPlace == "dock"
+        binding.dockStatus.removeAllViews()
+        binding.statusBar.removeAllViews()
+        binding.dockStatus.visibility = if (inDock) View.VISIBLE else View.GONE
+        binding.statusBar.visibility = if (onTop) View.VISIBLE else View.GONE
+        if (inDock) {
+            // Dock dọc: ở trên cùng. Dock ngang: ở cuối bên phải
+            binding.leftDock.removeView(binding.dockStatus)
+            binding.leftDock.addView(binding.dockStatus, if (bottom) binding.leftDock.childCount else 0)
+            binding.dockStatus.addView(statusStrip.build(vertical = !bottom))
+        }
+        if (onTop) {
+            binding.statusBar.addView(
+                statusStrip.build(vertical = false), FrameLayout.LayoutParams(match, match)
+            )
+            val barLp = binding.statusBar.layoutParams as ConstraintLayout.LayoutParams
+            barLp.startToStart = if (bottom) parent else none
+            barLp.startToEnd = if (bottom) none else binding.leftDock.id
+            barLp.marginStart = if (bottom) 0 else gap
+            barLp.goneStartMargin = 0
+            binding.statusBar.layoutParams = barLp
+        }
+
         for (view in listOf<View>(
-            binding.workspaceContainer, binding.dashboardOverlay, binding.appDrawerOverlay, binding.settingsOverlay
+            binding.workspaceContainer, binding.dashboardOverlay, binding.appDrawerOverlay, binding.settingsOverlay,
+            binding.pickerOverlay
         )) {
             val lp = view.layoutParams as ConstraintLayout.LayoutParams
             lp.startToStart = if (bottom) parent else none
@@ -1004,6 +1042,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             lp.bottomMargin = if (bottom) gap else 0
             lp.goneStartMargin = 0
             lp.goneBottomMargin = 0
+            lp.topToTop = if (onTop) none else parent
+            lp.topToBottom = if (onTop) binding.statusBar.id else none
+            lp.topMargin = if (onTop) gap else 0
+            lp.goneTopMargin = 0
             view.layoutParams = lp
         }
     }
@@ -1012,38 +1054,17 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         mediaBridge = MediaBridge(this) { info ->
             runOnUiThread {
                 dashboard.onMedia(info)
-                if (info == null) {
-                    binding.tvMediaTitle.setText(R.string.no_media_playing)
-                    binding.tvMediaArtist.setText(R.string.no_media_subtitle)
-                    binding.ivAlbumArt.setImageResource(R.drawable.ic_music)
-                    binding.btnMediaPlayPause.setImageResource(R.drawable.ic_play)
-                } else {
-                    binding.tvMediaTitle.text = info.title
-                    binding.tvMediaArtist.text = info.artist
-                    if (info.albumArt != null) {
-                        binding.ivAlbumArt.setImageBitmap(info.albumArt)
-                    } else {
-                        binding.ivAlbumArt.setImageResource(R.drawable.ic_music)
-                    }
-                    binding.btnMediaPlayPause.setImageResource(
-                        if (info.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
-                    )
-                }
+                column.onMedia(info)
             }
         }
-
-        binding.btnGrantMediaAccess.setOnClickListener { mediaBridge.openNotificationAccessSettings() }
-        binding.btnMediaPrev.setOnClickListener { mediaBridge.previous() }
-        binding.btnMediaPlayPause.setOnClickListener { mediaBridge.togglePlayPause() }
-        binding.btnMediaNext.setOnClickListener { mediaBridge.next() }
     }
 
     private fun setupGpsTracker() {
         gpsTracker = GpsSpeedTracker(this) { kmh, hasFix ->
             runOnUiThread {
-                binding.tvSpeedValue.text = kmh.toString()
-                dashboard.onSpeed(kmh)
-                binding.tvGpsStatus.visibility = if (hasFix) View.GONE else View.VISIBLE
+                gpsFix = hasFix
+                dashboard.onSpeed(kmh, hasFix)
+                column.onSpeed(kmh, hasFix)
             }
         }
         if (!gpsTracker.hasLocationPermission()) {
@@ -1209,6 +1230,27 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             3 to prefs.getPipDpi(3)
         )
 
+        fun chosenMode(): PipLayoutMode = when (dlgBinding.rgPipLayout.checkedRadioButtonId) {
+            R.id.rbMode2PipFull -> PipLayoutMode.TWO_PIP_FULL
+            R.id.rbMode2PipWidget -> PipLayoutMode.TWO_PIP_WIDGET
+            R.id.rbMode3PipStacked -> PipLayoutMode.THREE_PIP_STACKED
+            R.id.rbMode3PipColumns -> PipLayoutMode.THREE_PIP_COLUMNS
+            else -> PipLayoutMode.ONE_PIP_WIDGET
+        }
+
+        /** Chỉ hiện những dòng có dùng trong bố cục đang chọn. */
+        fun refreshRows() {
+            val mode = chosenMode()
+            val used = prefs.pipSlotOrder.take(mode.visiblePipCount)
+            dlgBinding.rowSlot1.visibility = if (1 in used) View.VISIBLE else View.GONE
+            dlgBinding.rowSlot2.visibility = if (2 in used) View.VISIBLE else View.GONE
+            dlgBinding.rowSlot3.visibility = if (3 in used) View.VISIBLE else View.GONE
+            dlgBinding.rowColumn.visibility = if (mode.showWidgets) View.VISIBLE else View.GONE
+        }
+        dlgBinding.rgPipLayout.setOnCheckedChangeListener { _, _ -> refreshRows() }
+        dlgBinding.tvColumnCards.text = Dashboard.summary(prefs, Dashboard.Zone.COLUMN)
+        refreshRows()
+
         fun refreshSlotLabels() {
             dlgBinding.tvSlot1App.text = tempPkgs[1].takeIf { !it.isNullOrBlank() }?.let { getAppLabelOrPackage(it) } ?: "Chưa chọn"
             dlgBinding.tvSlot2App.text = tempPkgs[2].takeIf { !it.isNullOrBlank() }?.let { getAppLabelOrPackage(it) } ?: "Chưa chọn"
@@ -1256,19 +1298,14 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             prefs.pipSubRatio = 50
             prefs.swapWidgetSide = false
             dlgBinding.seekSplitRatio.progress = 30 // 55%
-            Toast.makeText(this, "Đã đặt lại thứ tự PiP 1-2-3 và tỷ lệ mặc định", Toast.LENGTH_SHORT).show()
+            refreshRows()
+            Toast.makeText(this, "Đã đặt lại vị trí và tỷ lệ", Toast.LENGTH_SHORT).show()
         }
 
         dlgBinding.btnClosePipSettings.setOnClickListener { dialog.dismiss() }
 
-        dlgBinding.btnApplyPipSettings.setOnClickListener {
-            val selectedMode = when (dlgBinding.rgPipLayout.checkedRadioButtonId) {
-                R.id.rbMode2PipFull -> PipLayoutMode.TWO_PIP_FULL
-                R.id.rbMode2PipWidget -> PipLayoutMode.TWO_PIP_WIDGET
-                R.id.rbMode3PipStacked -> PipLayoutMode.THREE_PIP_STACKED
-                R.id.rbMode3PipColumns -> PipLayoutMode.THREE_PIP_COLUMNS
-                else -> PipLayoutMode.ONE_PIP_WIDGET
-            }
+        fun applyChoice() {
+            val selectedMode = chosenMode()
             prefs.pipLayoutMode = selectedMode
             prefs.pipMainRatio = 25 + dlgBinding.seekSplitRatio.progress
             prefs.lockPipOrientation = dlgBinding.swLockPipOrientation.isChecked
@@ -1285,11 +1322,13 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
             dialog.dismiss()
             applyPipLayout(restoreApps = true)
-            Toast.makeText(
-                this,
-                "Đã áp dụng bố cục ${selectedMode.visiblePipCount} PiP",
-                Toast.LENGTH_SHORT
-            ).show()
+            runCatching { updateTpmsPower() }
+        }
+
+        dlgBinding.btnApplyPipSettings.setOnClickListener { applyChoice() }
+        dlgBinding.btnColumnEdit.setOnClickListener {
+            applyChoice()
+            arrangeColumn()
         }
 
         dialog.show()
@@ -1356,25 +1395,20 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     private fun updateClockAndCalendar() {
         val now = Date()
-        val timeText = timeFormat.format(now)
-        binding.tvDockTime.text = timeText
-        binding.tvBigClock.text = timeText
-        dashboard.onTime()
-
+        timeText = timeFormat.format(now)
         val cal = Calendar.getInstance()
         val dayKey = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
-        if (dayKey == shownDayKey) return // ngày và âm lịch chỉ tính lại khi sang ngày
-        shownDayKey = dayKey
-
-        val rawDate = dateFormat.format(now)
-        binding.tvSolarDate.text = rawDate.replaceFirstChar { it.uppercaseChar() }
-
-        val lunar = LunarCalendarUtil.solarToLunar(
-            cal.get(Calendar.DAY_OF_MONTH),
-            cal.get(Calendar.MONTH) + 1,
-            cal.get(Calendar.YEAR)
-        )
-        binding.tvLunarDate.text = "${lunar.day}/${lunar.month}${if (lunar.isLeap) " nhuận" else ""} âm lịch"
+        if (dayKey != shownDayKey) { // ngày và âm lịch chỉ tính lại khi sang ngày
+            shownDayKey = dayKey
+            solarDate = dateFormat.format(now).replaceFirstChar { it.uppercaseChar() }
+            val lunar = LunarCalendarUtil.solarToLunar(
+                cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.YEAR)
+            )
+            lunarDate = "${lunar.day}/${lunar.month}${if (lunar.isLeap) " nhuận" else ""} âm lịch"
+        }
+        statusStrip.setTime(timeText, solarDate, lunarDate)
+        dashboard.onTime()
+        column.onTime()
     }
 
     // ---------------------------------------------------------------- Màn phụ
@@ -1382,6 +1416,18 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     override fun arrangeDashboard() {
         settingsPanel.close()
         if (dashboard.isOpen) dashboard.setEditing(true) else openDashboard(edit = true)
+    }
+
+    override fun arrangeColumn() {
+        settingsPanel.close()
+        closeDashboard()
+        if (!prefs.pipLayoutMode.showWidgets) {
+            Toast.makeText(this, "Chọn bố cục có tiện ích trước", Toast.LENGTH_SHORT).show()
+            showPipSettingsDialog()
+            return
+        }
+        exitPaneFullscreen()
+        binding.workspaceContainer.post { column.setEditing(true) }
     }
 
     private fun openDashboard(edit: Boolean = false) {
@@ -1409,34 +1455,15 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     /** Chỉ mở cổng USB khi có chỗ hiện áp suất lốp. */
     private fun updateTpmsPower() {
-        if (prefs.tpmsInColumn || Dashboard.has(prefs, Dashboard.Card.TPMS)) tpms.start() else tpms.stop()
-    }
-
-    private fun applyColumnTpms() {
-        if (prefs.tpmsInColumn == (columnTpms != null)) {
-            columnTpms?.invalidate()
-            return
-        }
-        columnTpms?.let {
-            (it.parent as? ViewGroup)?.let { card -> binding.rightColumn.removeView(card) }
-            columnTpms = null
-            return
-        }
-        val view = TpmsView(this, tpms) { prefs.tpmsUnit }
-        val card = FrameLayout(this)
-        card.background = Glass.surface(card, GlassStyle.CARD, 22f)
-        val pad = dpToPx(12)
-        card.setPadding(pad, pad, pad, pad)
-        card.addView(view)
-        binding.rightColumn.addView(
-            card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 50f).apply { topMargin = dpToPx(8) }
-        )
-        columnTpms = view
+        val card = Dashboard.Card.TPMS
+        val needed = Dashboard.has(prefs, Dashboard.Zone.SCREEN, card) ||
+            (prefs.pipLayoutMode.showWidgets && Dashboard.has(prefs, Dashboard.Zone.COLUMN, card))
+        if (needed) tpms.start() else tpms.stop()
     }
 
     override fun onDashboardChanged() {
-        applyColumnTpms()
         updateTpmsPower()
+        column.refresh()
         if (dashboard.isOpen) reopenDashboard()
     }
 
@@ -1453,13 +1480,15 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     override fun currentMedia(): MediaInfo? = mediaBridge.current
 
-    override fun clockText(): String = binding.tvBigClock.text.toString()
+    override fun clockText(): String = timeText
 
-    override fun solarText(): String = binding.tvSolarDate.text.toString()
+    override fun solarText(): String = solarDate
 
-    override fun lunarText(): String = binding.tvLunarDate.text.toString()
+    override fun lunarText(): String = lunarDate
 
     override fun speed(): Int = gpsTracker.currentSpeedKmh
+
+    override fun hasGpsFix(): Boolean = gpsFix
 
     override fun openCalendar(anchor: View) = calendarPopup.open(anchor)
 
@@ -1503,6 +1532,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     private fun applyWeatherPlace(place: WeatherPlace?) {
         weather.choose(place)
         dashboard.refreshWeather()
+        column.refreshWeather()
         settingsPanel.refresh()
     }
 
@@ -1517,9 +1547,15 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
             .map { it to getAppLabelOrPackage(it.provider.packageName) }
             .sortedBy { it.second.lowercase(Locale.getDefault()) }
 
-    override fun addWidget(info: AppWidgetProviderInfo) = bindWidget(info.provider)
+    override fun addWidget(info: AppWidgetProviderInfo, target: Dashboard) {
+        pendingBoard = target
+        bindWidget(info.provider)
+    }
 
-    override fun pickCardImage() = pickImage(REQ_CARD_IMAGE)
+    override fun pickCardImage(target: Dashboard) {
+        pendingBoard = target
+        pickImage(REQ_CARD_IMAGE)
+    }
 
     override fun pickAppFor(onPicked: (String) -> Unit) = showAppDrawer(pickSlot = null, onPicked = onPicked)
 
@@ -1559,7 +1595,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     private fun saveWidget(id: Int) {
         pendingWidget = 0
         runCatching { widgetHost.startListening() }
-        dashboard.addWidgetId(id)
+        (pendingBoard ?: dashboard).addWidgetId(id)
     }
 
     private fun dropPendingWidget() {
@@ -1595,6 +1631,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     override fun onAppearanceChanged() {
         applyAppearance()
         updateClockAndCalendar()
+        column.refresh()
         if (dashboard.isOpen) reopenDashboard()
     }
 
@@ -1642,7 +1679,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         if (requestCode == REQ_CARD_IMAGE) {
             lifecycleScope.launch {
                 val name = withContext(Dispatchers.IO) { CardImages.importImage(applicationContext, uri) }
-                if (name != null) dashboard.addImage(name)
+                if (name != null) (pendingBoard ?: dashboard).addImage(name)
                 else Toast.makeText(this@MainActivity, "Không đọc được ảnh này", Toast.LENGTH_SHORT).show()
             }
             return

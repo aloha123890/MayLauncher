@@ -25,4 +25,5 @@
     <color name="bg_surface">#CCFFFFFF</color>
     <color name="bg_surface_elevated">#F2FFFFFF</color>
     <color name="text_muted">#64748B</color>
+    <color name="btn_danger">#1ADC2626</color>
 </resources>

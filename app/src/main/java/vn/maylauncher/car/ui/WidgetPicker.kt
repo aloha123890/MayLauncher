@@ -62,7 +62,7 @@ class WidgetPicker(
 
     val isOpen: Boolean get() = panel != null
 
-    fun open(entries: List<Entry>) {
+    fun open(title: String, entries: List<Entry>) {
         all = entries
         shown = entries
         val root = LinearLayout(ctx)
@@ -74,7 +74,7 @@ class WidgetPicker(
 
         val top = LinearLayout(ctx)
         top.gravity = Gravity.CENTER_VERTICAL
-        top.addView(text(20f, R.color.text_primary, true).apply { text = "Thêm vào màn phụ" })
+        top.addView(text(20f, R.color.text_primary, true).apply { text = title })
         val input = EditText(ctx).apply {
             hint = "Tìm nhanh"
             setSingleLine()
@@ -105,7 +105,7 @@ class WidgetPicker(
 
         val body = FrameLayout(ctx)
         val list = RecyclerView(ctx)
-        val columns = (host.width / dp(230)).coerceIn(2, 6)
+        val columns = (host.rootView.width / dp(240)).coerceIn(2, 6)
         list.layoutManager = GridLayoutManager(ctx, columns)
         list.adapter = adapter
         list.clipToPadding = false
@@ -120,6 +120,7 @@ class WidgetPicker(
 
         panel = root
         host.addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
+        host.visibility = View.VISIBLE
         root.requestFocus()
         adapter.notifyDataSetChanged()
     }
@@ -131,6 +132,7 @@ class WidgetPicker(
         empty = null
         search = null
         host.removeView(view)
+        host.visibility = View.GONE
         previews.clear()
         all = emptyList()
         shown = emptyList()

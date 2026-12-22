@@ -145,6 +145,12 @@ class ControlCenter(
         view.animate().translationY(0f).alpha(1f).setDuration(180L).withLayer().start()
     }
 
+    /** Mở thẳng danh sách Wi-Fi. */
+    fun openWifi() {
+        open()
+        showPage(Page.WIFI)
+    }
+
     fun close() {
         val view = panel ?: return
         panel = null

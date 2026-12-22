@@ -57,3 +57,8 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - Màn phụ đặt thẻ tự do, bỏ khung, chỉnh màu chữ và cỡ từng thẻ.
 - Bảng chọn widget có hình xem trước và ô tìm kiếm (`ui/WidgetPicker.kt`).
 - Thêm xe vẽ sẵn, ảnh từ máy, dòng chữ, lối tắt ứng dụng.
+
+## 10. Thay đổi trong v1.9.0
+- Cột tiện ích dùng chung bộ thẻ với màn phụ (`Dashboard.Zone.COLUMN`): đổi, thêm, kéo tự do.
+- Giờ, ngày, Wi-Fi nằm trên dock hoặc thanh trên cùng (`ui/StatusStrip.kt`).
+- Nút trong hộp thoại bố cục dùng kiểu phẳng `Widget.May.Button`.

@@ -43,6 +43,7 @@ class SettingsPanel(
         fun onDashboardChanged()
         fun chooseWeatherPlace()
         fun arrangeDashboard()
+        fun arrangeColumn()
         fun onDockMoved()
         fun isForceResizeOn(): Boolean?
         fun setForceResize(on: Boolean)
@@ -76,7 +77,7 @@ class SettingsPanel(
     private val pages = listOf(
         Page("Giao diện") { appearance(it) },
         Page("Khung") { pip(it) },
-        Page("Màn phụ") { screen(it) },
+        Page("Tiện ích") { screen(it) },
         Page("Hiệu năng") { performance(it) },
         Page("Nút trên Dock") { dock(it) },
         Page("Hệ thống") { system(it) }
@@ -125,6 +126,13 @@ class SettingsPanel(
         }
         choice(p, "Vị trí thanh dock", null, listOf(false to "Bên trái", true to "Phía dưới"), { prefs.dockAtBottom }) {
             prefs.dockAtBottom = it
+            actions.onDockMoved()
+        }
+        choice(
+            p, "Giờ, ngày và Wi-Fi", null,
+            listOf("dock" to "Trên dock", "top" to "Thanh trên cùng", "off" to "Ẩn"), { prefs.statusPlace }
+        ) {
+            prefs.statusPlace = it
             actions.onDockMoved()
         }
         toggle(p, "Đồng hồ 24 giờ", null, prefs.use24Hour) {
@@ -214,13 +222,10 @@ class SettingsPanel(
     }
 
     private fun screen(p: LinearLayout) {
+        action(p, "Cột tiện ích cạnh khung app", "Đổi thẻ, đổi cỡ, kéo tự do", "Mở") { actions.arrangeColumn() }
         action(p, "Sắp xếp màn phụ", "Thẻ, widget, ảnh xe, dòng chữ", "Mở") { actions.arrangeDashboard() }
         action(p, "Nơi xem thời tiết", prefs.weatherPlace.substringAfterLast(";").ifBlank { "Theo vị trí xe" }, "Đổi") {
             actions.chooseWeatherPlace()
-        }
-        toggle(p, "Áp suất lốp ở cột tiện ích", null, prefs.tpmsInColumn) {
-            prefs.tpmsInColumn = it
-            actions.onDashboardChanged()
         }
         choice(p, "Đơn vị áp suất", null, listOf("bar" to "bar", "psi" to "psi", "kPa" to "kPa"), { prefs.tpmsUnit }) {
             prefs.tpmsUnit = it

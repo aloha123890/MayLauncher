@@ -20,14 +20,11 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <TextView
-            android:id="@+id/tvDockTime"
+        <!-- Giờ, ngày, Wi-Fi (dựng bằng StatusStrip) -->
+        <FrameLayout
+            android:id="@+id/dockStatus"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="sans-serif-medium"
-            android:text="10:30"
-            android:textColor="@color/text_primary"
-            android:textSize="19sp" />
+            android:layout_height="wrap_content" />
 
         <FrameLayout
             android:id="@+id/dockHolder"
@@ -42,6 +39,17 @@
                 android:layout_gravity="center" />
         </FrameLayout>
     </LinearLayout>
+
+    <!-- Thanh trên cùng: giờ, ngày, Wi-Fi khi người dùng chọn đặt ở đây -->
+    <FrameLayout
+        android:id="@+id/statusBar"
+        android:layout_width="0dp"
+        android:layout_height="44dp"
+        android:paddingHorizontal="16dp"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@id/leftDock"
+        app:layout_constraintTop_toTopOf="parent" />
 
     <!-- 2. DYNAMIC WORKSPACE (FrameLayout keeps TextureViews attached when swapping/resizing!) -->
     <FrameLayout
@@ -76,209 +84,18 @@
             android:layout_height="match_parent"
             android:visibility="gone" />
 
-        <!-- Right Widget Column (Clock + GPS + Media) -->
-        <LinearLayout
+        <!-- Cột tiện ích: các thẻ do người dùng tự đặt (dựng bằng Dashboard) -->
+        <FrameLayout
             android:id="@+id/rightColumn"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="vertical">
+            android:layout_height="match_parent">
 
-            <!-- TOP CARD: GPS SPEED + CLOCK + LUNAR DATE -->
-            <LinearLayout
-                android:id="@+id/cardSpeedClock"
+            <FrameLayout
+                android:id="@+id/columnBoard"
                 android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginBottom="8dp"
-                android:layout_weight="52"
-                android:background="@drawable/bg_glass_card"
-                android:gravity="center_vertical"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvBigClock"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:fontFamily="sans-serif-light"
-                        android:text="10:30"
-                        android:textColor="@color/text_primary"
-                        android:textSize="44sp" />
-
-                    <TextView
-                        android:id="@+id/tvGpsStatus"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_pill_badge"
-                        android:paddingHorizontal="10dp"
-                        android:paddingVertical="4dp"
-                        android:text="Đang tìm GPS"
-                        android:textColor="@color/accent_amber"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvSolarDate"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Thứ 2, 21/12/2026"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:id="@+id/tvLunarDate"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Âm lịch: 12/11"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="13sp" />
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginVertical="10dp"
-                    android:background="@color/stroke_subtle" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:gravity="bottom|center_horizontal"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvSpeedValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-black"
-                        android:includeFontPadding="false"
-                        android:text="0"
-                        android:textColor="@color/text_primary"
-                        android:textSize="64sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:layout_marginBottom="10dp"
-                        android:text="km/h"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="18sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- BOTTOM CARD: MEDIA CONTROLLER -->
-            <LinearLayout
-                android:id="@+id/cardMedia"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="48"
-                android:background="@drawable/bg_glass_card"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <ImageView
-                        android:id="@+id/ivAlbumArt"
-                        android:layout_width="72dp"
-                        android:layout_height="72dp"
-                        android:contentDescription="Ảnh bìa nhạc"
-                        android:padding="6dp"
-                        android:scaleType="centerCrop"
-                        android:src="@drawable/ic_music" />
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="12dp"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:id="@+id/tvMediaTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:maxLines="2"
-                            android:text="@string/no_media_playing"
-                            android:textColor="@color/text_primary"
-                            android:textSize="16sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvMediaArtist"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="@string/no_media_subtitle"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp" />
-                    </LinearLayout>
-                </LinearLayout>
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnGrantMediaAccess"
-                    android:layout_width="match_parent"
-                    android:layout_height="38dp"
-                    android:layout_marginBottom="6dp"
-                    android:text="@string/grant_media_access"
-                    android:textAllCaps="false"
-                    android:textColor="@color/on_accent"
-                    android:textSize="12sp"
-                    android:visibility="gone"
-                    app:backgroundTint="@color/accent_amber"
-                    app:cornerRadius="12dp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:gravity="center"
-                    android:orientation="horizontal">
-
-                    <ImageButton
-                        android:id="@+id/btnMediaPrev"
-                        android:layout_width="52dp"
-                        android:layout_height="52dp"
-                        android:contentDescription="Bài trước"
-                        android:src="@drawable/ic_prev" />
-
-                    <ImageButton
-                        android:id="@+id/btnMediaPlayPause"
-                        android:layout_width="62dp"
-                        android:layout_height="62dp"
-                        android:layout_marginHorizontal="18dp"
-                        android:contentDescription="Phát / Tạm dừng"
-                        android:src="@drawable/ic_play" />
-
-                    <ImageButton
-                        android:id="@+id/btnMediaNext"
-                        android:layout_width="52dp"
-                        android:layout_height="52dp"
-                        android:contentDescription="Bài kế tiếp"
-                        android:src="@drawable/ic_next" />
-                </LinearLayout>
-            </LinearLayout>
-        </LinearLayout>
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+        </FrameLayout>
 
         <!-- INTERACTIVE MAIN DIVIDER (Vertical: Drag to Resize, Tap to Swap!) -->
         <FrameLayout
@@ -416,6 +233,20 @@
     <!-- 4. OVERLAY: CÀI ĐẶT LAUNCHER (nội dung dựng bằng SettingsPanel khi mở) -->
     <FrameLayout
         android:id="@+id/settingsOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_marginStart="8dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@id/leftDock"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- BẢNG CHỌN THẺ VÀ WIDGET -->
+    <FrameLayout
+        android:id="@+id/pickerOverlay"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:layout_marginStart="8dp"

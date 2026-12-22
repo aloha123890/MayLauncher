@@ -11,8 +11,8 @@ android {
         applicationId = "vn.maylauncher.car"
         minSdk = 28
         targetSdk = 29
-        versionCode = 11
-        versionName = "1.8.0"
+        versionCode = 12
+        versionName = "1.9.0"
 
         buildConfigField("String", "OTA_MANIFEST_URL", "\"https://ota.maylauncher.vn/api/v1/ota/check\"")
         buildConfigField("String", "LICENSE_API_URL", "\"https://ota.maylauncher.vn/api/v1/license/verify\"")

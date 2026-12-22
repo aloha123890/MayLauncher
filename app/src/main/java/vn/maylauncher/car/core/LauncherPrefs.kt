@@ -99,6 +99,16 @@ class LauncherPrefs(context: Context) {
         get() = sp.getString("dash_layout", "") ?: ""
         set(value) = sp.edit().putString("dash_layout", value).apply()
 
+    /** Các thẻ ở cột tiện ích cạnh khung app, cùng cách ghi với [dashLayout]. */
+    var columnLayout: String
+        get() = sp.getString("column_layout", "") ?: ""
+        set(value) = sp.edit().putString("column_layout", value).apply()
+
+    /** Chỗ hiện giờ, ngày và Wi-Fi: dock, top hoặc off. */
+    var statusPlace: String
+        get() = sp.getString("status_place", "dock") ?: "dock"
+        set(value) = sp.edit().putString("status_place", value).apply()
+
     var dockItems: List<String>
         get() = (sp.getString("dock_items", null) ?: "map,music,car,apps,layout,screen,controls,settings")
             .split(",").filter { it.isNotBlank() }
@@ -117,9 +127,9 @@ class LauncherPrefs(context: Context) {
         get() = sp.getString("tpms_unit", "bar") ?: "bar"
         set(value) = sp.edit().putString("tpms_unit", value).apply()
 
-    var tpmsInColumn: Boolean
+    /** Lựa chọn của bản 1.8 trở về trước, chỉ dùng để dựng bố cục cột lần đầu. */
+    val tpmsInColumn: Boolean
         get() = sp.getBoolean("tpms_column", false)
-        set(value) = sp.edit().putBoolean("tpms_column", value).apply()
 
     var weatherPlace: String
         get() = sp.getString("weather_place", "") ?: ""
