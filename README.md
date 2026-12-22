@@ -62,3 +62,6 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - Cột tiện ích dùng chung bộ thẻ với màn phụ (`Dashboard.Zone.COLUMN`): đổi, thêm, kéo tự do.
 - Giờ, ngày, Wi-Fi nằm trên dock hoặc thanh trên cùng (`ui/StatusStrip.kt`).
 - Nút trong hộp thoại bố cục dùng kiểu phẳng `Widget.May.Button`.
+
+## 11. Thay đổi trong v1.9.1
+- Android 9: nhận ra ứng dụng không hỗ trợ co giãn, báo trong khung và đề nghị bật chế độ ép co giãn thay vì để ứng dụng nhảy ra màn chính.

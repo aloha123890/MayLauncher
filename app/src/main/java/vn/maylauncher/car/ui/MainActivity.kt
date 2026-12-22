@@ -17,6 +17,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -112,6 +113,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     private var solarDate = ""
     private var lunarDate = ""
     private var gpsFix = false
+    private var askedForceResize = false
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -442,8 +444,14 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         val lockOrient = prefs.lockPipOrientation
         for (slot in 1..3) {
             val slotBinding = pipSlotBindings[slot] ?: continue
-            val host = EmbeddedAppHost(this, slot, slotBinding.pipSurface) { status ->
+            val host = EmbeddedAppHost(
+                this, slot, slotBinding.pipSurface,
+                isForceResizeActive = { isForceResizeActive() },
+                onNeedsForceResize = { askForceResize() }
+            ) { status ->
                 runOnUiThread {
+                    slotBinding.pipSurface.visibility = View.GONE
+                    slotBinding.pipEmptyState.visibility = View.VISIBLE
                     slotBinding.tvPipModeHint.text = status
                     slotBinding.tvPipModeHint.visibility = View.VISIBLE
                 }
@@ -1624,6 +1632,38 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
 
     override fun setForceResize(on: Boolean) {
         runCatching { Settings.Global.putInt(contentResolver, FORCE_RESIZABLE, if (on) 1 else 0) }
+        if (on) prefs.forceResizeBoot = bootCount()
+    }
+
+    private fun bootCount(): Int = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
+
+    /** Đã bật và máy đã khởi động lại từ lúc bật. */
+    private fun isForceResizeActive(): Boolean =
+        isForceResizeOn() == true && prefs.forceResizeBoot != bootCount()
+
+    /** Hỏi một lần mỗi lượt mở launcher, kể cả khi nhiều khung cùng cần. */
+    private fun askForceResize() {
+        if (askedForceResize || isFinishing) return
+        askedForceResize = true
+        AlertDialog.Builder(this)
+            .setTitle("Cho mọi ứng dụng chạy trong khung?")
+            .setMessage(
+                "Trên Android 9, ứng dụng này chỉ chạy trong khung khi bật chế độ ép co giãn. " +
+                    "Máy cần khởi động lại một lần."
+            )
+            .setPositiveButton("Bật và khởi động lại") { _, _ ->
+                setForceResize(true)
+                if (gpsTracker.currentSpeedKmh > 0) {
+                    Toast.makeText(this, "Đã bật. Dừng xe rồi khởi động lại máy", Toast.LENGTH_LONG).show()
+                } else {
+                    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    runCatching { power.reboot(null) }.onFailure {
+                        Toast.makeText(this, "Đã bật. Hãy tự khởi động lại máy", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("Để sau", null)
+            .show()
     }
 
     // ---------------------------------------------------------------- SettingsPanel.Actions

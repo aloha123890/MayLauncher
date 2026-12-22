@@ -20,6 +20,8 @@ data class SystemProbeResult(
     val freeformFeature: Boolean,
     val freeformSetting: Int,
     val pipFeature: Boolean,
+    val paneFeature: Boolean,
+    val forceResize: Boolean,
     val flavor: String,
     val versionName: String,
     val versionCode: Int,
@@ -49,6 +51,8 @@ object SystemProbe {
             freeformFeature = pm.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT),
             freeformSetting = freeformSetting,
             pipFeature = pm.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE),
+            paneFeature = pm.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS),
+            forceResize = Settings.Global.getInt(context.contentResolver, "force_resizable_activities", 0) == 1,
             flavor = BuildConfig.FLAVOR_KEY,
             versionName = BuildConfig.VERSION_NAME,
             versionCode = BuildConfig.VERSION_CODE,
@@ -63,6 +67,7 @@ object SystemProbe {
         appendLine("Hardware: ${r.model} (${r.boardHardware})")
         appendLine("Màn hình: ${r.screenSpec}")
         appendLine("UID: ${r.uid} -> ${if (r.isSystemUid) "SYSTEM (Đủ quyền PiP & Silent OTA)" else "APP THƯỜNG"}")
+        appendLine("App trong khung: ${if (r.paneFeature) "có" else "ROM không hỗ trợ"} | Ép co giãn: ${if (r.forceResize) "bật" else "tắt"}")
         append("Freeform feature=${r.freeformFeature}, setting=${r.freeformSetting} | PiP=${r.pipFeature}")
     }
 }

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.PixelFormat
@@ -49,6 +51,8 @@ class EmbeddedAppHost(
     private val context: Context,
     private val slotIndex: Int,
     private val surfaceView: SurfaceView,
+    private val isForceResizeActive: () -> Boolean,
+    private val onNeedsForceResize: () -> Unit,
     private val onStatusChanged: (String) -> Unit
 ) {
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -390,6 +394,12 @@ class EmbeddedAppHost(
     private fun launchIntoDisplay(packageName: String): Boolean {
         val display = virtualDisplay?.display ?: return false
         val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        val blocked = blockReason(intent)
+        if (blocked != null) {
+            releaseDisplay() // để lần chọn app sau tạo lại từ đầu
+            onStatusChanged(blocked)
+            return false
+        }
         // Không dùng MULTIPLE_TASK: tránh sinh thêm bản sao của app gây tốn RAM và mất video đang phát.
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         return try {
@@ -403,6 +413,28 @@ class EmbeddedAppHost(
             onStatusChanged("PiP $slotIndex không nhúng được: ${e.message}")
             false
         }
+    }
+
+    /**
+     * Android 9 đẩy app không hỗ trợ co giãn ra màn chính ("App does not support launch on secondary displays")
+     * thay vì mở trong khung. Biết trước thì báo ngay trong khung, không để app nhảy ra che launcher.
+     */
+    private fun blockReason(intent: Intent): String? {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.P) return null
+        val pm = context.packageManager
+        if (!pm.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)) {
+            return "ROM này không cho chạy ứng dụng trong khung"
+        }
+        if (isForceResizeActive()) return null
+        val component = intent.component ?: return null
+        val resizable = runCatching {
+            val info = pm.getActivityInfo(component, 0)
+            val mode = ActivityInfo::class.java.getField("resizeMode").getInt(info)
+            ActivityInfo::class.java.getMethod("isResizeableMode", INT).invoke(null, mode) as Boolean
+        }.getOrDefault(true)
+        if (resizable) return null
+        onNeedsForceResize()
+        return "Ứng dụng này cần bật chế độ ép co giãn"
     }
 
     private fun launchFallback(packageName: String): Boolean {

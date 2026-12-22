@@ -123,6 +123,11 @@ class LauncherPrefs(context: Context) {
         get() = sp.getBoolean("pip_auto_fit", true)
         set(value) = sp.edit().putBoolean("pip_auto_fit", value).apply()
 
+    /** Lần khởi động máy lúc bật chế độ ép co giãn; Android 9 chỉ áp dụng từ lần khởi động sau. */
+    var forceResizeBoot: Int
+        get() = sp.getInt("force_resize_boot", -1)
+        set(value) = sp.edit().putInt("force_resize_boot", value).apply()
+
     var tpmsUnit: String
         get() = sp.getString("tpms_unit", "bar") ?: "bar"
         set(value) = sp.edit().putString("tpms_unit", value).apply()
