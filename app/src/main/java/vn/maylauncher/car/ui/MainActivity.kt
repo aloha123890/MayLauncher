@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -40,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import vn.maylauncher.car.MayLauncherApp
 import vn.maylauncher.car.R
+import vn.maylauncher.car.core.CrashHandler
 import vn.maylauncher.car.core.LunarCalendarUtil
 import vn.maylauncher.car.core.PerfProfile
 import vn.maylauncher.car.core.PipLayoutMode
@@ -185,7 +187,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
         }
 
         binding.workspaceContainer.post {
-            applyPipLayout(restoreApps = prefs.autoRestorePip)
+            applyPipLayout(restoreApps = prefs.autoRestorePip && !CrashHandler.crashedRecently(this))
         }
     }
 
@@ -203,7 +205,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actio
     override fun onStart() {
         super.onStart()
         if (prefs.dashWidgets.isNotEmpty()) runCatching { widgetHost.startListening() }
-        updateTpmsPower()
+        // Đầu thu lốp là phần phụ: có lỗi cũng không được làm hỏng launcher
+        runCatching { updateTpmsPower() }.onFailure { Log.w("MayLauncher", "TPMS start failed", it) }
         dashboard.refreshWeather()
     }
 

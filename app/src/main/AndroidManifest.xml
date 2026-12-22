@@ -46,6 +46,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.CrashActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="May Launcher"
+            android:launchMode="singleTask"
+            android:process=":crash"
+            android:taskAffinity="vn.maylauncher.car.crash"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
         <service
             android:name=".media.MayNotificationListenerService"
             android:exported="true"

@@ -14,7 +14,8 @@ class MayLauncherApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        CrashHandler.install(this)
+        // Tiến trình hiện màn báo lỗi thì không tự báo lỗi nữa, tránh lặp
+        if (!getProcessName().orEmpty().endsWith(":crash")) CrashHandler.install(this)
         prefs = LauncherPrefs(this)
         applyTheme()
         licenseManager = LicenseManager(this)
