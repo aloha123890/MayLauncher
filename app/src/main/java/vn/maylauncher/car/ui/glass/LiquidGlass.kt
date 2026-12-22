@@ -17,6 +17,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.View
 import kotlin.math.max
@@ -162,6 +163,15 @@ object Glass {
             plain(context, if (active) GlassStyle.ACTIVE else GlassStyle.BUTTON, radiusDp),
             null
         )
+
+    /** Nút màu đặc cho dock: mỗi chức năng một màu để nhận ra nhanh khi đang lái. */
+    fun colored(context: Context, top: Int, bottom: Int, radiusDp: Float = 18f): Drawable {
+        val d = context.resources.displayMetrics.density
+        val body = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, bottom))
+        body.cornerRadius = radiusDp * d
+        body.setStroke(max(1, d.toInt()), Color.argb(70, 255, 255, 255))
+        return RippleDrawable(ColorStateList.valueOf(Color.argb(90, 255, 255, 255)), body, null)
+    }
 
     private fun create(context: Context, owner: View?, style: GlassStyle, radiusDp: Float): Drawable {
         val d = context.resources.displayMetrics.density

@@ -5,17 +5,17 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_wallpaper_gradient"
-    android:padding="12dp">
+    android:padding="8dp">
 
     <!-- 1. LEFT DOCK -->
     <LinearLayout
         android:id="@+id/leftDock"
-        android:layout_width="90dp"
+        android:layout_width="76dp"
         android:layout_height="0dp"
         android:gravity="center_horizontal"
         android:orientation="vertical"
-        android:paddingHorizontal="8dp"
-        android:paddingVertical="12dp"
+        android:paddingHorizontal="4dp"
+        android:paddingVertical="10dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
@@ -40,7 +40,7 @@
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
             android:contentDescription="Bản đồ"
-            android:src="@drawable/ic_map" />
+            android:src="@drawable/ic_dock_map" />
 
         <ImageButton
             android:id="@+id/btnDockMusic"
@@ -48,7 +48,7 @@
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
             android:contentDescription="Nhạc"
-            android:src="@drawable/ic_music" />
+            android:src="@drawable/ic_dock_music" />
 
         <ImageButton
             android:id="@+id/btnDockCar"
@@ -56,7 +56,7 @@
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
             android:contentDescription="Xe / Mazda Connect"
-            android:src="@drawable/ic_car" />
+            android:src="@drawable/ic_dock_car" />
 
         <ImageButton
             android:id="@+id/btnDockApps"
@@ -64,14 +64,14 @@
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
             android:contentDescription="Ứng dụng"
-            android:src="@drawable/ic_apps" />
+            android:src="@drawable/ic_dock_apps" />
 
         <ImageButton
             android:id="@+id/btnDockPipConfig"
             android:layout_width="58dp"
             android:layout_height="58dp"
             android:contentDescription="Cài đặt 1-3 PiP"
-            android:src="@drawable/ic_pip_layout" />
+            android:src="@drawable/ic_dock_layout" />
 
         <View
             android:layout_width="match_parent"
@@ -84,14 +84,14 @@
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
             android:contentDescription="Bảng điều khiển"
-            android:src="@drawable/ic_controls" />
+            android:src="@drawable/ic_dock_controls" />
 
         <ImageButton
             android:id="@+id/btnDockSettings"
             android:layout_width="58dp"
             android:layout_height="58dp"
             android:contentDescription="Cài đặt"
-            android:src="@drawable/ic_settings" />
+            android:src="@drawable/ic_dock_settings" />
     </LinearLayout>
 
     <!-- 2. DYNAMIC WORKSPACE (FrameLayout keeps TextureViews attached when swapping/resizing!) -->
@@ -99,7 +99,7 @@
         android:id="@+id/workspaceContainer"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="8dp"
         app:layout_goneMarginStart="0dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
@@ -139,7 +139,7 @@
                 android:id="@+id/cardSpeedClock"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_marginBottom="12dp"
+                android:layout_marginBottom="8dp"
                 android:layout_weight="52"
                 android:background="@drawable/bg_glass_card"
                 android:gravity="center_vertical"
@@ -334,7 +334,7 @@
         <!-- INTERACTIVE MAIN DIVIDER (Vertical: Drag to Resize, Tap to Swap!) -->
         <FrameLayout
             android:id="@+id/dividerMain"
-            android:layout_width="24dp"
+            android:layout_width="16dp"
             android:layout_height="match_parent"
            >
 
@@ -347,8 +347,9 @@
 
             <ImageView
                 android:id="@+id/ivDividerMainSwap"
-                android:layout_width="24dp"
+                android:layout_width="16dp"
                 android:layout_height="24dp"
+                android:visibility="gone"
                 android:layout_gravity="center"
                 android:background="@drawable/bg_swap_badge"
                 android:contentDescription="Đổi chỗ"
@@ -359,7 +360,7 @@
         <!-- INTERACTIVE SUB DIVIDER (Vertical for 3-col / 2PiP+Widget, Horizontal for 3-PiP Stacked) -->
         <FrameLayout
             android:id="@+id/dividerSub"
-            android:layout_width="24dp"
+            android:layout_width="16dp"
             android:layout_height="match_parent"
            
             android:visibility="gone">
@@ -373,8 +374,9 @@
 
             <ImageView
                 android:id="@+id/ivDividerSubSwap"
-                android:layout_width="24dp"
+                android:layout_width="16dp"
                 android:layout_height="24dp"
+                android:visibility="gone"
                 android:layout_gravity="center"
                 android:background="@drawable/bg_swap_badge"
                 android:contentDescription="Đổi chỗ phụ"
@@ -404,7 +406,7 @@
         android:id="@+id/appDrawerOverlay"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="8dp"
         android:background="@drawable/bg_glass_card"
         android:clickable="true"
         android:focusable="true"
@@ -455,13 +457,26 @@
         android:id="@+id/settingsOverlay"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="8dp"
         android:clickable="true"
         android:focusable="true"
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/leftDock"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- 6. LỊCH -->
+    <FrameLayout
+        android:id="@+id/calendarOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#40000000"
+        android:clickable="true"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
     <!-- 5. CONTROL CENTER (chạm ra ngoài để đóng) -->

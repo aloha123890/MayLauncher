@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     private lateinit var iconLoader: IconLoader
     private lateinit var settingsPanel: SettingsPanel
     private lateinit var controlCenter: ControlCenter
+    private lateinit var calendarPopup: CalendarPopup
     private lateinit var perf: PerfProfile
 
     private var fullscreenSlot: Int? = null
@@ -125,6 +126,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         perf = PerfProfile.resolve(this, prefs)
         iconLoader = IconLoader(this, lifecycleScope, perf.iconCacheKb)
         settingsPanel = SettingsPanel(binding.settingsOverlay, prefs, this)
+        calendarPopup = CalendarPopup(binding.calendarOverlay)
+        listOf(binding.tvBigClock, binding.tvSolarDate, binding.tvLunarDate, binding.tvDockTime).forEach {
+            it.setOnClickListener { calendarPopup.open() }
+        }
         controlCenter = ControlCenter(
             binding.controlOverlay,
             hasNotificationAccess = { mediaBridge.hasNotificationAccess() },
@@ -187,6 +192,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         closeAppDrawer()
         settingsPanel.close()
         controlCenter.close()
+        calendarPopup.close()
         exitPaneFullscreen()
     }
 
@@ -207,6 +213,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (calendarPopup.isOpen) {
+            calendarPopup.close()
+            return
+        }
         if (controlCenter.isOpen) {
             controlCenter.close()
             return
@@ -242,15 +252,24 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         Glass.depth = prefs.glassDepth / 100f
         timeFormat = SimpleDateFormat(if (prefs.use24Hour) "HH:mm" else "h:mm", Locale.getDefault())
 
-        binding.leftDock.background = Glass.surface(binding.leftDock, GlassStyle.DOCK, 30f)
-        binding.cardSpeedClock.background = Glass.surface(binding.cardSpeedClock, GlassStyle.CARD, 28f)
-        binding.cardMedia.background = Glass.surface(binding.cardMedia, GlassStyle.CARD, 28f)
+        binding.leftDock.background = Glass.surface(binding.leftDock, GlassStyle.DOCK, 22f)
+        binding.cardSpeedClock.background = Glass.surface(binding.cardSpeedClock, GlassStyle.CARD, 22f)
+        binding.cardMedia.background = Glass.surface(binding.cardMedia, GlassStyle.CARD, 22f)
         binding.appDrawerOverlay.background = Glass.surface(binding.appDrawerOverlay, GlassStyle.PANEL, 28f)
         binding.tvResizeHud.background = Glass.surface(binding.tvResizeHud, GlassStyle.PANEL, 24f)
-        listOf(
-            binding.btnDockMap, binding.btnDockMusic, binding.btnDockCar, binding.btnDockApps,
-            binding.btnDockPipConfig, binding.btnDockControls, binding.btnDockSettings, binding.btnCloseDrawer
-        ).forEach { it.background = Glass.button(this) }
+        val dockColors = listOf(
+            binding.btnDockMap to (0xFF34C77B.toInt() to 0xFF0E9A57.toInt()),
+            binding.btnDockMusic to (0xFFFF5C7C.toInt() to 0xFFE8274F.toInt()),
+            binding.btnDockCar to (0xFFFF9A4D.toInt() to 0xFFF0652B.toInt()),
+            binding.btnDockApps to (0xFF34435C.toInt() to 0xFF1C2739.toInt()),
+            binding.btnDockPipConfig to (0xFF8F6BFF.toInt() to 0xFF6440E0.toInt()),
+            binding.btnDockControls to (0xFF2CC5D2.toInt() to 0xFF0F93A8.toInt()),
+            binding.btnDockSettings to (0xFF64748C.toInt() to 0xFF3E4B60.toInt())
+        )
+        for ((button, colors) in dockColors) {
+            button.background = Glass.colored(this, colors.first, colors.second)
+        }
+        binding.btnCloseDrawer.background = Glass.button(this)
         binding.btnMediaPrev.background = Glass.button(this, radiusDp = 26f)
         binding.btnMediaNext.background = Glass.button(this, radiusDp = 26f)
         binding.btnMediaPlayPause.background = Glass.button(this, active = true, radiusDp = 31f)
@@ -260,13 +279,13 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
         for (slot in listOf(binding.pipSlot1, binding.pipSlot2, binding.pipSlot3)) {
             if (slot.root !== fullscreenSlot?.let { slotRoot(it) }) {
-                slot.root.background = Glass.surface(slot.root, GlassStyle.CARD, 28f)
+                slot.root.background = Glass.surface(slot.root, GlassStyle.CARD, 22f)
             }
             slot.btnPipBack.background = Glass.button(this, radiusDp = 14f)
             slot.btnPipFullscreen.background = Glass.button(this, radiusDp = 14f)
             slot.btnPipExitFull.background = Glass.plain(this, GlassStyle.PANEL, 24f)
-            // Bo góc video tốn thêm một lượt vẽ, bỏ ở chế độ Tiết kiệm
-            slot.pipViewportContainer.clipToOutline = perf.richGlass
+            slot.pipCorners.frame = slot.root
+            slot.pipCorners.invalidate()
         }
         // Các ô app tạo lại với kính mới
         binding.rvApps.recycledViewPool.clear()
@@ -297,7 +316,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     private fun redrawGlass() {
         listOf(
             binding.leftDock, binding.cardSpeedClock, binding.cardMedia, binding.appDrawerOverlay,
-            binding.pipSlot1.root, binding.pipSlot2.root, binding.pipSlot3.root
+            binding.pipSlot1.root, binding.pipSlot2.root, binding.pipSlot3.root,
+            binding.pipSlot1.pipCorners, binding.pipSlot2.pipCorners, binding.pipSlot3.pipCorners
         ).forEach { it.invalidate() }
         if (settingsPanel.isOpen) binding.settingsOverlay.getChildAt(0)?.invalidate()
     }
@@ -319,7 +339,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         pane.root.setPadding(0, 0, 0, 0)
         pane.root.background = null
         (pane.pipViewportContainer.layoutParams as ViewGroup.MarginLayoutParams).topMargin = 0
-        pane.pipViewportContainer.clipToOutline = false
+        pane.pipCorners.visibility = View.GONE
         binding.leftDock.visibility = View.GONE
         binding.rootContainer.setPadding(0, 0, 0, 0)
         layoutWorkspace(syncVirtualDisplays = true)
@@ -329,14 +349,14 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         val slot = fullscreenSlot ?: return
         val pane = pipSlotBindings[slot] ?: return
         fullscreenSlot = null
-        val pad = dpToPx(10)
+        val pad = dpToPx(4)
         pane.pipHeader.visibility = View.VISIBLE
         pane.btnPipExitFull.visibility = View.GONE
         pane.root.setPadding(pad, pad, pad, pad)
-        pane.root.background = Glass.surface(pane.root, GlassStyle.CARD, 28f)
-        (pane.pipViewportContainer.layoutParams as ViewGroup.MarginLayoutParams).topMargin = dpToPx(6)
-        pane.pipViewportContainer.clipToOutline = perf.richGlass
-        val rootPad = dpToPx(12)
+        pane.root.background = Glass.surface(pane.root, GlassStyle.CARD, 22f)
+        (pane.pipViewportContainer.layoutParams as ViewGroup.MarginLayoutParams).topMargin = dpToPx(4)
+        pane.pipCorners.visibility = View.VISIBLE
+        val rootPad = dpToPx(8)
         binding.rootContainer.setPadding(rootPad, rootPad, rootPad, rootPad)
         binding.leftDock.visibility = View.VISIBLE
         layoutWorkspace(syncVirtualDisplays = true)
@@ -414,7 +434,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
         binding.dividerMain.setOnTouchListener { _, event ->
             val mode = prefs.pipLayoutMode
-            val divPx = dpToPx(24)
+            val divPx = dpToPx(16)
             val usableW = (binding.workspaceContainer.width - if (isThreeColumnMode(mode)) 2 * divPx else divPx)
                 .coerceAtLeast(1)
 
@@ -471,7 +491,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         binding.dividerSub.setOnTouchListener { _, event ->
             val mode = prefs.pipLayoutMode
             val isHorizontalBar = (mode == PipLayoutMode.THREE_PIP_STACKED)
-            val divPx = dpToPx(24)
+            val divPx = dpToPx(16)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -643,7 +663,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         }
 
         val mode = prefs.pipLayoutMode
-        val div = dpToPx(24)
+        val div = dpToPx(16)
 
         val v0 = slotRoot(slotOrder[0])
         val v1 = slotRoot(slotOrder[1])

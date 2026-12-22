@@ -37,3 +37,8 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - `ui/ControlCenter.kt`: Wi-Fi, Bluetooth, dữ liệu di động, điểm phát, âm lượng, độ sáng, thông báo.
 - `ui/glass/Wallpapers.kt`: 6 hình nền có sẵn và chọn ảnh từ máy; kính mờ lấy từ bản nhoè tính sẵn.
 - Tông Sáng/Tối, bộ icon mới, bỏ chữ thừa.
+
+## 6. Thay đổi trong v1.5.0
+- Icon dock có màu, khung mỏng hơn, bo góc hình trong khung (`CornerMaskView`).
+- `ui/CalendarPopup.kt`: lịch dương kèm âm lịch.
+- Giữ nút trong Control Center: chọn Wi-Fi, ghép Bluetooth, dữ liệu, điểm phát, âm lượng từng loại (`ui/ControlPages.kt`).
