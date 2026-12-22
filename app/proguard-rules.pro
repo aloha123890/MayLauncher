@@ -5,3 +5,5 @@
 -dontwarn org.openjsse.**
 -dontwarn android.hardware.input.InputManager
 -dontwarn android.app.ActivityOptions
+
+-keep class com.hoho.android.usbserial.** { *; }

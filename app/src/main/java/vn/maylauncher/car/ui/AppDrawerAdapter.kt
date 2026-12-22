@@ -3,9 +3,12 @@ package vn.maylauncher.car.ui
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Outline
 import android.util.LruCache
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import androidx.core.graphics.drawable.toBitmap
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
@@ -14,7 +17,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import vn.maylauncher.car.databinding.ItemAppBinding
-import vn.maylauncher.car.ui.glass.Glass
 
 /** Danh sách chỉ giữ tên và component; icon nạp khi ô hiện ra. */
 data class InstalledApp(
@@ -68,7 +70,13 @@ class AppDrawerAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val holder = VH(ItemAppBinding.inflate(LayoutInflater.from(parent.context), parent, false))
         val root = holder.binding.root
-        root.background = Glass.button(parent.context, radiusDp = 22f)
+        val icon = holder.binding.ivAppIcon
+        icon.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, view.width * 0.23f)
+            }
+        }
+        icon.clipToOutline = true
         root.setOnClickListener { items.getOrNull(holder.adapterPosition)?.let(onClick) }
         root.setOnLongClickListener {
             items.getOrNull(holder.adapterPosition)?.let(onLongClick)

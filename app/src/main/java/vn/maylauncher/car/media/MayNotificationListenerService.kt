@@ -8,27 +8,29 @@ class MayNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
-        onChanged?.invoke()
+        notifyChanged()
     }
 
     override fun onListenerDisconnected() {
         instance = null
-        onChanged?.invoke()
+        notifyChanged()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        onChanged?.invoke()
+        notifyChanged()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        onChanged?.invoke()
+        notifyChanged()
     }
 
     companion object {
         private var instance: MayNotificationListenerService? = null
 
-        /** Chỉ được gán khi Control Center đang mở. */
-        var onChanged: (() -> Unit)? = null
+        /** Chỉ có phần tử khi Control Center hoặc màn phụ đang mở. */
+        val listeners = LinkedHashSet<() -> Unit>()
+
+        private fun notifyChanged() = listeners.toList().forEach { it() }
 
         fun current(limit: Int): List<StatusBarNotification> = runCatching {
             instance?.activeNotifications.orEmpty()

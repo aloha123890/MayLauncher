@@ -193,6 +193,12 @@ class EmbeddedAppHost(
         applyViewSize()
     }
 
+    /** Ẩn hình khi mở màn phụ; app vẫn chạy trừ khi người dùng chọn tạm dừng. */
+    fun setHidden(hidden: Boolean) {
+        if (currentPackage == null || !isSystemCapable) return
+        surfaceView.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+    }
+
     fun sendBackKey() {
         val display = virtualDisplay?.display ?: return
         if (!isSystemCapable) return

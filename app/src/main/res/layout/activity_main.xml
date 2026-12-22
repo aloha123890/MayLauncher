@@ -79,6 +79,14 @@
             android:layout_weight="1" />
 
         <ImageButton
+            android:id="@+id/btnDockScreen"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
+            android:layout_marginBottom="8dp"
+            android:contentDescription="Màn phụ"
+            android:src="@drawable/ic_dock_screen" />
+
+        <ImageButton
             android:id="@+id/btnDockControls"
             android:layout_width="58dp"
             android:layout_height="58dp"
@@ -400,6 +408,18 @@
             android:visibility="gone" />
 
     </FrameLayout>
+
+    <!-- MÀN PHỤ (nội dung dựng bằng Dashboard khi mở) -->
+    <FrameLayout
+        android:id="@+id/dashboardOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_marginStart="8dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@id/leftDock"
+        app:layout_constraintTop_toTopOf="parent" />
 
     <!-- 3. OVERLAY: APP DRAWER -->
     <LinearLayout

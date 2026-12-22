@@ -30,6 +30,7 @@ class MediaBridge(
 
     private var activeController: MediaController? = null
     private var lastInfo: MediaInfo? = null
+    val current: MediaInfo? get() = lastInfo
     private var artSource: Bitmap? = null
     private var artScaled: Bitmap? = null
 

@@ -87,6 +87,10 @@ class ControlCenter(
 
     private val refreshRunnable = Runnable { refresh() }
     private val notificationsRunnable = Runnable { if (page == Page.NOTIFICATIONS) renderPage() }
+    private val notificationListener: () -> Unit = {
+        handler.removeCallbacks(notificationsRunnable)
+        handler.postDelayed(notificationsRunnable, 120L)
+    }
     private val pageRunnable = Runnable { renderPage() }
 
     private val receiver = object : BroadcastReceiver() {
@@ -131,10 +135,7 @@ class ControlCenter(
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction("android.media.VOLUME_CHANGED_ACTION")
         })
-        MayNotificationListenerService.onChanged = {
-            handler.removeCallbacks(notificationsRunnable)
-            handler.postDelayed(notificationsRunnable, 120L)
-        }
+        MayNotificationListenerService.listeners.add(notificationListener)
         refresh()
         page = Page.NOTIFICATIONS
         renderPage()
@@ -149,7 +150,7 @@ class ControlCenter(
         panel = null
         runCatching { app.unregisterReceiver(receiver) }
         btPicker.stop()
-        MayNotificationListenerService.onChanged = null
+        MayNotificationListenerService.listeners.remove(notificationListener)
         handler.removeCallbacksAndMessages(null)
         view.animate().translationY(-dp(60).toFloat()).alpha(0f).setDuration(130L).withLayer().withEndAction {
             if (panel == null) {

@@ -94,6 +94,41 @@ class LauncherPrefs(context: Context) {
         get() = sp.getInt("ui_glass_depth", 52).coerceIn(20, 90)
         set(value) = sp.edit().putInt("ui_glass_depth", value).apply()
 
+    /** Các thẻ hiện trên màn phụ. */
+    var dashCards: Set<String>
+        get() = (sp.getString("dash_cards", null) ?: "clock,weather,calendar,music,notifications,tpms")
+            .split(",").filter { it.isNotBlank() }.toSet()
+        set(value) = sp.edit().putString("dash_cards", value.joinToString(",")).apply()
+
+    /** Mã các widget Android người dùng đã thêm. */
+    var dashWidgets: List<Int>
+        get() = (sp.getString("dash_widgets", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }
+        set(value) = sp.edit().putString("dash_widgets", value.joinToString(",")).apply()
+
+    var tpmsUnit: String
+        get() = sp.getString("tpms_unit", "bar") ?: "bar"
+        set(value) = sp.edit().putString("tpms_unit", value).apply()
+
+    var tpmsInColumn: Boolean
+        get() = sp.getBoolean("tpms_column", false)
+        set(value) = sp.edit().putBoolean("tpms_column", value).apply()
+
+    var weatherPlace: String
+        get() = sp.getString("weather_place", "") ?: ""
+        set(value) = sp.edit().putString("weather_place", value).apply()
+
+    var weatherCache: String
+        get() = sp.getString("weather_cache", "") ?: ""
+        set(value) = sp.edit().putString("weather_cache", value).apply()
+
+    var weatherKey: String
+        get() = sp.getString("weather_key", "") ?: ""
+        set(value) = sp.edit().putString("weather_key", value).apply()
+
+    var weatherAt: Long
+        get() = sp.getLong("weather_at", 0L)
+        set(value) = sp.edit().putLong("weather_at", value).apply()
+
     var lightTheme: Boolean
         get() = sp.getBoolean("ui_light", true)
         set(value) = sp.edit().putBoolean("ui_light", value).apply()

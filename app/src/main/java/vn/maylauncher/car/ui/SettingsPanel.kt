@@ -40,6 +40,12 @@ class SettingsPanel(
         fun onAppearanceChanged()
         fun onThemeChanged()
         fun pickWallpaperImage()
+        fun onDashboardChanged()
+        fun chooseWeatherPlace()
+        fun addWidget()
+        fun widgetName(id: Int): String
+        fun removeWidget(id: Int)
+        fun tpmsReport(): String
         fun loadWallpaperThumb(id: String, onReady: (Bitmap) -> Unit)
         fun onPerformanceChanged()
         fun onPipPrefsChanged()
@@ -69,6 +75,7 @@ class SettingsPanel(
     private val pages = listOf(
         Page("Giao diện") { appearance(it) },
         Page("Khung") { pip(it) },
+        Page("Màn phụ") { screen(it) },
         Page("Hiệu năng") { performance(it) },
         Page("Nút trên Dock") { dock(it) },
         Page("Hệ thống") { system(it) }
@@ -185,6 +192,32 @@ class SettingsPanel(
         toggle(p, "Mở lại ứng dụng khi khởi động", null, prefs.autoRestorePip) {
             prefs.autoRestorePip = it
         }
+    }
+
+    private fun screen(p: LinearLayout) {
+        for (card in Dashboard.Card.values()) {
+            toggle(p, card.label, null, card.id in prefs.dashCards) { on ->
+                prefs.dashCards = if (on) prefs.dashCards + card.id else prefs.dashCards - card.id
+                actions.onDashboardChanged()
+            }
+        }
+        for (id in prefs.dashWidgets) {
+            action(p, actions.widgetName(id), "Widget", "Gỡ") { actions.removeWidget(id) }
+        }
+        action(p, "Thêm widget khác", null, "Chọn") { actions.addWidget() }
+        action(p, "Nơi xem thời tiết", prefs.weatherPlace.substringAfterLast(";").ifBlank { "Theo vị trí xe" }, "Đổi") {
+            actions.chooseWeatherPlace()
+        }
+        toggle(p, "Áp suất lốp ở cột tiện ích", null, prefs.tpmsInColumn) {
+            prefs.tpmsInColumn = it
+            actions.onDashboardChanged()
+        }
+        choice(p, "Đơn vị áp suất", null, listOf("bar" to "bar", "psi" to "psi", "kPa" to "kPa"), { prefs.tpmsUnit }) {
+            prefs.tpmsUnit = it
+            actions.onDashboardChanged()
+        }
+        val tpms = note(p, actions.tpmsReport())
+        tpms.setOnClickListener { tpms.text = actions.tpmsReport() }
     }
 
     private fun performance(p: LinearLayout) {

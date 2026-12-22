@@ -21,77 +21,94 @@ import vn.maylauncher.car.ui.glass.Glass
 import vn.maylauncher.car.ui.glass.GlassStyle
 import java.util.Calendar
 
-/** Lịch tháng kèm âm lịch, mở khi bấm vào giờ. Chạm một ngày để xem ngày âm đầy đủ ở chân lịch. */
+/** Lịch hiện ngay tại chỗ đồng hồ vừa bấm. */
 class CalendarPopup(private val container: FrameLayout) {
 
     private val ctx = container.context
     private val density = ctx.resources.displayMetrics.density
-    private var year = 0
-    private var month = 0 // 0..11
-    private var title: TextView? = null
-    private var footer: TextView? = null
-    private var grid: MonthView? = null
 
     val isOpen: Boolean get() = container.visibility == View.VISIBLE
 
-    fun open() {
-        val now = Calendar.getInstance()
-        year = now.get(Calendar.YEAR)
-        month = now.get(Calendar.MONTH)
-
-        val root = LinearLayout(ctx)
-        root.orientation = LinearLayout.VERTICAL
+    fun open(anchor: View) {
+        val content = CalendarContent(ctx, dp(364))
+        val root = content.view
         root.background = Glass.surface(root, GlassStyle.PANEL, 26f)
         root.setPadding(dp(16), dp(14), dp(16), dp(14))
         root.isClickable = true
 
-        val header = LinearLayout(ctx)
-        header.gravity = Gravity.CENTER_VERTICAL
-        header.addView(arrow(R.drawable.ic_chevron_left, "Tháng trước") { move(-1) }, square())
-        val name = text(19f, R.color.text_primary, true)
-        name.gravity = Gravity.CENTER
-        name.setOnClickListener { goToday() }
-        title = name
-        header.addView(name, LinearLayout.LayoutParams(0, dp(46), 1f))
-        header.addView(arrow(R.drawable.ic_chevron_right, "Tháng sau") { move(1) }, square())
-        root.addView(header)
-
-        val view = MonthView(ctx) { d, m, y -> showLunar(d, m, y) }
-        grid = view
-        root.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(364)))
-
-        val foot = text(14f, R.color.text_secondary, false)
-        foot.gravity = Gravity.CENTER
-        footer = foot
-        root.addView(foot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)))
+        val at = IntArray(2)
+        anchor.getLocationInWindow(at)
+        val screen = container.rootView
+        val width = dp(430)
+        val height = dp(364 + 46 + 34 + 28)
+        val margin = dp(8)
+        val lp = FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.leftMargin = at[0].coerceIn(margin, maxOf(margin, screen.width - width - margin))
+        lp.topMargin = (at[1] + anchor.height + margin).coerceIn(margin, maxOf(margin, screen.height - height - margin))
 
         container.removeAllViews()
-        container.addView(
-            root,
-            FrameLayout.LayoutParams(dp(430), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-        )
+        container.addView(root, lp)
         container.setOnClickListener { close() }
         container.visibility = View.VISIBLE
-        goToday()
+        content.goToday()
+        root.pivotX = 0f
+        root.pivotY = 0f
+        root.scaleX = 0.92f
+        root.scaleY = 0.92f
         root.alpha = 0f
-        root.animate().alpha(1f).setDuration(140L).withLayer().start()
+        root.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150L).withLayer().start()
     }
 
     fun close() {
         container.visibility = View.GONE
         container.removeAllViews()
-        title = null
-        footer = null
-        grid = null
     }
 
-    private fun goToday() {
+    private fun dp(value: Int): Int = (value * density).toInt()
+}
+
+/**
+ * Nội dung lịch tháng kèm âm lịch, dùng cho cả bảng nổi và thẻ trên màn phụ.
+ * [gridHeight] null: phần lưới tự giãn theo chỗ trống.
+ */
+class CalendarContent(private val ctx: Context, gridHeight: Int?) {
+
+    private val density = ctx.resources.displayMetrics.density
+    private var year = 0
+    private var month = 0 // 0..11
+    private val title: TextView = text(18f, R.color.text_primary, true)
+    private val footer: TextView = text(14f, R.color.text_secondary, false)
+    private val grid = MonthView(ctx) { d, m, y -> showLunar(d, m, y) }
+
+    val view: LinearLayout = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+    init {
+        val header = LinearLayout(ctx)
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.addView(arrow(R.drawable.ic_chevron_left, "Tháng trước") { move(-1) }, square())
+        title.gravity = Gravity.CENTER
+        title.setOnClickListener { goToday() }
+        header.addView(title, LinearLayout.LayoutParams(0, dp(46), 1f))
+        header.addView(arrow(R.drawable.ic_chevron_right, "Tháng sau") { move(1) }, square())
+        view.addView(header)
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        view.addView(
+            grid,
+            if (gridHeight != null) LinearLayout.LayoutParams(match, gridHeight)
+            else LinearLayout.LayoutParams(match, 0, 1f)
+        )
+        footer.gravity = Gravity.CENTER
+        footer.maxLines = 1
+        view.addView(footer, LinearLayout.LayoutParams(match, dp(34)))
+    }
+
+    fun goToday() {
         val now = Calendar.getInstance()
         year = now.get(Calendar.YEAR)
         month = now.get(Calendar.MONTH)
         val day = now.get(Calendar.DAY_OF_MONTH)
         render()
-        grid?.select(day, month + 1, year)
+        grid.select(day, month + 1, year)
         showLunar(day, month + 1, year)
     }
 
@@ -103,14 +120,14 @@ class CalendarPopup(private val container: FrameLayout) {
     }
 
     private fun render() {
-        title?.text = "Tháng ${month + 1}, $year"
-        grid?.show(year, month)
+        title.text = "Tháng ${month + 1}, $year"
+        grid.show(year, month)
     }
 
     private fun showLunar(day: Int, month: Int, year: Int) {
         val l = LunarCalendarUtil.solarToLunar(day, month, year)
         val leap = if (l.isLeap) " nhuận" else ""
-        footer?.text = "Âm lịch: ngày ${l.day} tháng ${l.month}$leap năm ${canChi(l.year)}"
+        footer.text = "Âm lịch: ngày ${l.day} tháng ${l.month}$leap năm ${canChi(l.year)}"
     }
 
     private fun canChi(y: Int): String = CAN[(y + 6) % 10] + " " + CHI[(y + 8) % 12]
@@ -211,12 +228,12 @@ private class MonthView(
             }
             val alpha = if (cell.inMonth) 255 else 90
             paint.typeface = medium
-            paint.textSize = 18f * d
+            paint.textSize = minOf(18f * d, ch * 0.36f)
             paint.color = if (isToday) Color.WHITE else if (i % 7 == 6) red else primary
             paint.alpha = alpha
             canvas.drawText(cell.day.toString(), cx, top + ch * 0.50f, paint)
             paint.typeface = Typeface.DEFAULT
-            paint.textSize = 11f * d
+            paint.textSize = minOf(11f * d, ch * 0.23f)
             paint.color = if (isToday) Color.WHITE else if (cell.special) red else secondary
             paint.alpha = alpha
             canvas.drawText(cell.lunar, cx, top + ch * 0.79f, paint)

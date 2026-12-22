@@ -42,3 +42,8 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - Icon dock có màu, khung mỏng hơn, bo góc hình trong khung (`CornerMaskView`).
 - `ui/CalendarPopup.kt`: lịch dương kèm âm lịch.
 - Giữ nút trong Control Center: chọn Wi-Fi, ghép Bluetooth, dữ liệu, điểm phát, âm lượng từng loại (`ui/ControlPages.kt`).
+
+## 7. Thay đổi trong v1.6.0
+- Mở app thẳng vào khung; kho ứng dụng gọn, bỏ ô nền.
+- Màn phụ (`ui/Dashboard.kt`): đồng hồ, thời tiết, lịch, nhạc, thông báo, áp suất lốp và widget Android bất kỳ.
+- TPMS qua USB CH340 (`telemetry/TpmsHub.kt`). Thời tiết Open-Meteo: bản miễn phí chỉ dùng phi thương mại.

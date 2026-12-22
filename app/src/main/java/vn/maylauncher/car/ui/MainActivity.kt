@@ -3,6 +3,8 @@ package vn.maylauncher.car.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.ComponentName
@@ -22,7 +24,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewConfiguration
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -44,10 +48,15 @@ import vn.maylauncher.car.databinding.ActivityMainBinding
 import vn.maylauncher.car.databinding.DialogPipSettingsBinding
 import vn.maylauncher.car.databinding.ViewPipSlotBinding
 import vn.maylauncher.car.media.MediaBridge
+import vn.maylauncher.car.media.MediaInfo
 import vn.maylauncher.car.ota.OtaCheckResult
 import vn.maylauncher.car.ota.OtaManager
 import vn.maylauncher.car.pip.EmbeddedAppHost
 import vn.maylauncher.car.telemetry.GpsSpeedTracker
+import vn.maylauncher.car.telemetry.TpmsHub
+import vn.maylauncher.car.telemetry.WeatherNow
+import vn.maylauncher.car.telemetry.WeatherPlace
+import vn.maylauncher.car.telemetry.WeatherSource
 import vn.maylauncher.car.ui.glass.Glass
 import vn.maylauncher.car.ui.glass.GlassStyle
 import vn.maylauncher.car.ui.glass.Wallpapers
@@ -58,7 +67,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
+class MainActivity : AppCompatActivity(), SettingsPanel.Actions, Dashboard.Actions {
 
     private lateinit var binding: ActivityMainBinding
     private val appInstance by lazy { application as MayLauncherApp }
@@ -76,6 +85,12 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     private lateinit var settingsPanel: SettingsPanel
     private lateinit var controlCenter: ControlCenter
     private lateinit var calendarPopup: CalendarPopup
+    private lateinit var dashboard: Dashboard
+    private val tpms by lazy { TpmsHub(applicationContext) }
+    private val weather by lazy { WeatherSource(applicationContext, prefs) }
+    private val widgetHost by lazy { AppWidgetHost(applicationContext, WIDGET_HOST_ID) }
+    private var pendingWidget = 0
+    private var columnTpms: View? = null
     private lateinit var perf: PerfProfile
 
     private var fullscreenSlot: Int? = null
@@ -128,8 +143,12 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         settingsPanel = SettingsPanel(binding.settingsOverlay, prefs, this)
         calendarPopup = CalendarPopup(binding.calendarOverlay)
         listOf(binding.tvBigClock, binding.tvSolarDate, binding.tvLunarDate, binding.tvDockTime).forEach {
-            it.setOnClickListener { calendarPopup.open() }
+            it.setOnClickListener { view ->
+                calendarPopup.open(if (view === binding.tvDockTime) view else binding.tvLunarDate)
+            }
         }
+        dashboard = Dashboard(binding.dashboardOverlay, prefs, tpms, this)
+        applyColumnTpms()
         controlCenter = ControlCenter(
             binding.controlOverlay,
             hasNotificationAccess = { mediaBridge.hasNotificationAccess() },
@@ -181,6 +200,18 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         gpsTracker.start(perf.gpsIntervalMs)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (prefs.dashWidgets.isNotEmpty()) runCatching { widgetHost.startListening() }
+        updateTpmsPower()
+        dashboard.refreshWeather()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        runCatching { widgetHost.stopListening() }
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) iconLoader.clear()
@@ -207,6 +238,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         super.onDestroy()
         clockHandler.removeCallbacks(hudHideRunnable)
         controlCenter.close()
+        dashboard.close()
+        tpms.stop()
         runCatching { unregisterReceiver(packageReceiver) }
         pipHosts.values.forEach { it.destroy() }
     }
@@ -227,6 +260,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         }
         if (settingsPanel.isOpen) {
             settingsPanel.close()
+            return
+        }
+        if (dashboard.isOpen) {
+            closeDashboard()
             return
         }
         // Phím Back vừa gửi vào khung có thể dội ngược lại launcher trên Android 9
@@ -263,6 +300,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
             binding.btnDockCar to (0xFFFF9A4D.toInt() to 0xFFF0652B.toInt()),
             binding.btnDockApps to (0xFF34435C.toInt() to 0xFF1C2739.toInt()),
             binding.btnDockPipConfig to (0xFF8F6BFF.toInt() to 0xFF6440E0.toInt()),
+            binding.btnDockScreen to (0xFF4AA3FF.toInt() to 0xFF1F6FE5.toInt()),
             binding.btnDockControls to (0xFF2CC5D2.toInt() to 0xFF0F93A8.toInt()),
             binding.btnDockSettings to (0xFF64748C.toInt() to 0xFF3E4B60.toInt())
         )
@@ -309,6 +347,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
             Glass.setFrost(loaded.frost, w, h)
             binding.rootContainer.background = BitmapDrawable(resources, loaded.sharp)
             redrawGlass()
+            if (dashboard.isOpen) reopenDashboard()
         }
     }
 
@@ -818,22 +857,28 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     private fun setupDock() {
         binding.btnDockControls.setOnClickListener { controlCenter.toggle() }
+        binding.btnDockScreen.setOnClickListener {
+            val covered = binding.appDrawerOverlay.visibility == View.VISIBLE || settingsPanel.isOpen
+            closeAppDrawer()
+            settingsPanel.close()
+            if (!dashboard.isOpen) openDashboard() else if (!covered) closeDashboard()
+        }
         binding.btnDockMap.setOnClickListener {
             closeAppDrawer()
             settingsPanel.close()
             openInPip(slotOrder[0], prefs.mapPackage)
         }
         binding.btnDockMusic.setOnClickListener {
-            launchPackageNormally(prefs.musicPackage)
+            openApp(prefs.musicPackage)
         }
         binding.btnDockCar.setOnClickListener {
             val carPkg = prefs.carInfoPackage
             if (carPkg.isNotBlank()) {
-                launchPackageNormally(carPkg)
+                openApp(carPkg)
             } else {
                 Toast.makeText(
                     this,
-                    "Giữ lâu icon app Mazda/Car Info trong Kho Ứng Dụng để gán vào nút Xe",
+                    "Vào Cài đặt, mục Nút trên Dock để chọn ứng dụng cho nút Xe",
                     Toast.LENGTH_LONG
                 ).show()
                 showAppDrawer(pickSlot = null)
@@ -849,6 +894,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         binding.btnDockPipConfig.setOnClickListener {
             closeAppDrawer()
             settingsPanel.close()
+            closeDashboard()
             showPipSettingsDialog()
         }
         binding.btnDockSettings.setOnClickListener {
@@ -860,6 +906,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     private fun setupMediaWidget() {
         mediaBridge = MediaBridge(this) { info ->
             runOnUiThread {
+                dashboard.onMedia(info)
                 if (info == null) {
                     binding.tvMediaTitle.setText(R.string.no_media_playing)
                     binding.tvMediaArtist.setText(R.string.no_media_subtitle)
@@ -890,6 +937,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         gpsTracker = GpsSpeedTracker(this) { kmh, hasFix ->
             runOnUiThread {
                 binding.tvSpeedValue.text = kmh.toString()
+                dashboard.onSpeed(kmh)
                 binding.tvGpsStatus.visibility = if (hasFix) View.GONE else View.VISIBLE
             }
         }
@@ -912,12 +960,12 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
                 when {
                     callback != null -> callback(app.packageName)
                     targetSlot != null -> openInPip(targetSlot, app.packageName)
-                    else -> launchPackageNormally(app.packageName)
+                    else -> openApp(app.packageName)
                 }
             },
             onLongClick = { app -> showPinOptionsDialog(app) }
         )
-        val columns = (resources.displayMetrics.widthPixels / dpToPx(170)).coerceIn(3, 8)
+        val columns = (resources.displayMetrics.widthPixels / dpToPx(124)).coerceIn(4, 12)
         binding.rvApps.layoutManager = GridLayoutManager(this, columns)
         binding.rvApps.setHasFixedSize(true)
         binding.rvApps.adapter = appAdapter
@@ -971,7 +1019,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
             "Mở trong khung 3",
             "Gán vào nút Bản đồ",
             "Gán vào nút Nhạc",
-            "Gán vào nút Xe"
+            "Gán vào nút Xe",
+            "Mở ngoài khung, toàn màn hình"
         )
         AlertDialog.Builder(this)
             .setTitle(app.label)
@@ -1004,6 +1053,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
                     4 -> {
                         prefs.musicPackage = app.packageName
                         Toast.makeText(this, "Đã gán ${app.label} vào nút Nhạc", Toast.LENGTH_SHORT).show()
+                    }
+                    6 -> {
+                        closeAppDrawer()
+                        launchPackageNormally(app.packageName)
                     }
                     5 -> {
                         prefs.carInfoPackage = app.packageName
@@ -1137,7 +1190,23 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         dialog.show()
     }
 
+    /** Mở app ngay trong khung: khung đang chạy app đó, rồi tới khung trống, rồi khung vừa dùng. */
+    private fun openApp(pkg: String) {
+        settingsPanel.close()
+        if (pipHosts[slotOrder[0]]?.isSystemCapable != true) {
+            launchPackageNormally(pkg) // bản Standard không nhúng được app
+            return
+        }
+        val active = slotOrder.take(prefs.pipLayoutMode.visiblePipCount)
+        val slot = active.firstOrNull { pipHosts[it]?.isRunning(pkg) == true }
+            ?: active.firstOrNull { prefs.getPipPackage(it).isBlank() }
+            ?: lastFocusedPipSlot.takeIf { it in active }
+            ?: active.first()
+        openInPip(slot, pkg)
+    }
+
     private fun openInPip(slot: Int, pkg: String, delayMs: Long = 140L) {
+        closeDashboard()
         val slotBinding = pipSlotBindings[slot] ?: return
         val host = pipHosts[slot] ?: return
 
@@ -1185,6 +1254,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         val timeText = timeFormat.format(now)
         binding.tvDockTime.text = timeText
         binding.tvBigClock.text = timeText
+        dashboard.onTime()
 
         val cal = Calendar.getInstance()
         val dayKey = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
@@ -1202,11 +1272,211 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         binding.tvLunarDate.text = "${lunar.day}/${lunar.month}${if (lunar.isLeap) " nhuận" else ""} âm lịch"
     }
 
+    // ---------------------------------------------------------------- Màn phụ
+
+    private fun openDashboard() {
+        val w = binding.workspaceContainer.width
+        val h = binding.workspaceContainer.height
+        if (w <= 0 || h <= 0) return
+        pipHosts.values.forEach { it.setHidden(true) }
+        binding.workspaceContainer.visibility = View.INVISIBLE
+        dashboard.open(w, h)
+    }
+
+    private fun closeDashboard() {
+        if (!dashboard.isOpen) return
+        dashboard.close()
+        binding.workspaceContainer.visibility = View.VISIBLE
+        pipHosts.values.forEach { it.setHidden(false) }
+        redrawGlass()
+    }
+
+    private fun reopenDashboard() {
+        dashboard.close()
+        dashboard.open(binding.workspaceContainer.width, binding.workspaceContainer.height)
+    }
+
+    /** Chỉ mở cổng USB khi có chỗ hiện áp suất lốp. */
+    private fun updateTpmsPower() {
+        if (prefs.tpmsInColumn || Dashboard.Card.TPMS.id in prefs.dashCards) tpms.start() else tpms.stop()
+    }
+
+    private fun applyColumnTpms() {
+        if (prefs.tpmsInColumn == (columnTpms != null)) {
+            columnTpms?.invalidate()
+            return
+        }
+        columnTpms?.let {
+            (it.parent as? ViewGroup)?.let { card -> binding.rightColumn.removeView(card) }
+            columnTpms = null
+            return
+        }
+        val view = TpmsView(this, tpms) { prefs.tpmsUnit }
+        val card = FrameLayout(this)
+        card.background = Glass.surface(card, GlassStyle.CARD, 22f)
+        val pad = dpToPx(12)
+        card.setPadding(pad, pad, pad, pad)
+        card.addView(view)
+        binding.rightColumn.addView(
+            card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 50f).apply { topMargin = dpToPx(8) }
+        )
+        columnTpms = view
+    }
+
+    override fun onDashboardChanged() {
+        applyColumnTpms()
+        updateTpmsPower()
+        if (dashboard.isOpen) reopenDashboard()
+    }
+
+    override fun tpmsReport(): String {
+        val bytes = tpms.lastBytes.ifBlank { "chưa có" }
+        return "Đầu thu áp suất lốp: ${tpms.status.ifBlank { "đang nhận dữ liệu" }}\nDữ liệu thô (chạm để làm mới): $bytes"
+    }
+
+    override fun mediaPrevious() = mediaBridge.previous()
+
+    override fun mediaPlayPause() = mediaBridge.togglePlayPause()
+
+    override fun mediaNext() = mediaBridge.next()
+
+    override fun currentMedia(): MediaInfo? = mediaBridge.current
+
+    override fun clockText(): String = binding.tvBigClock.text.toString()
+
+    override fun solarText(): String = binding.tvSolarDate.text.toString()
+
+    override fun lunarText(): String = binding.tvLunarDate.text.toString()
+
+    override fun speed(): Int = gpsTracker.currentSpeedKmh
+
+    override fun openCalendar(anchor: View) = calendarPopup.open(anchor)
+
+    override fun hasNotificationAccess(): Boolean = mediaBridge.hasNotificationAccess()
+
+    override fun loadWeather(onReady: (WeatherNow?) -> Unit) {
+        lifecycleScope.launch { onReady(weather.load()) }
+    }
+
+    override fun chooseWeatherPlace() {
+        val input = EditText(this)
+        input.hint = "Tên thành phố"
+        input.setSingleLine()
+        val box = FrameLayout(this)
+        val pad = dpToPx(24)
+        box.setPadding(pad, dpToPx(8), pad, 0)
+        box.addView(input)
+        AlertDialog.Builder(this)
+            .setTitle("Nơi xem thời tiết")
+            .setView(box)
+            .setPositiveButton("Tìm") { _, _ -> searchWeatherPlace(input.text.toString().trim()) }
+            .setNeutralButton("Theo vị trí xe") { _, _ -> applyWeatherPlace(null) }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    private fun searchWeatherPlace(query: String) {
+        if (query.length < 2) return
+        lifecycleScope.launch {
+            val found = weather.search(query)
+            if (found.isEmpty()) {
+                Toast.makeText(this@MainActivity, "Không tìm thấy, thử tên khác hoặc kiểm tra mạng", Toast.LENGTH_SHORT).show()
+            } else {
+                AlertDialog.Builder(this@MainActivity)
+                    .setItems(found.map { it.name }.toTypedArray()) { _, i -> applyWeatherPlace(found[i]) }
+                    .show()
+            }
+        }
+    }
+
+    private fun applyWeatherPlace(place: WeatherPlace?) {
+        weather.choose(place)
+        dashboard.refreshWeather()
+        settingsPanel.refresh()
+    }
+
+    // Widget Android của các ứng dụng khác
+
+    override fun addWidget() {
+        val manager = AppWidgetManager.getInstance(this)
+        val providers = runCatching { manager.installedProviders }.getOrDefault(emptyList())
+            .map { it to "${getAppLabelOrPackage(it.provider.packageName)}: ${it.loadLabel(packageManager)}" }
+            .sortedBy { it.second.lowercase(Locale.getDefault()) }
+        if (providers.isEmpty()) {
+            Toast.makeText(this, "Máy chưa có ứng dụng nào kèm widget", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Thêm widget")
+            .setItems(providers.map { it.second }.toTypedArray()) { _, i -> bindWidget(providers[i].first.provider) }
+            .show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun bindWidget(provider: ComponentName) {
+        val id = widgetHost.allocateAppWidgetId()
+        pendingWidget = id
+        val bound = runCatching { AppWidgetManager.getInstance(this).bindAppWidgetIdIfAllowed(id, provider) }
+            .getOrDefault(false)
+        if (bound) {
+            setUpWidget(id)
+            return
+        }
+        val ask = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, provider)
+        if (runCatching { startActivityForResult(ask, REQ_WIDGET_BIND) }.isFailure) {
+            dropPendingWidget()
+            Toast.makeText(this, "Máy này không cho thêm widget", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun setUpWidget(id: Int) {
+        val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(id)
+        if (info?.configure == null) {
+            saveWidget(id)
+            return
+        }
+        val started = runCatching {
+            widgetHost.startAppWidgetConfigureActivityForResult(this, id, 0, REQ_WIDGET_SETUP, null)
+        }.isSuccess
+        if (!started) saveWidget(id)
+    }
+
+    private fun saveWidget(id: Int) {
+        pendingWidget = 0
+        prefs.dashWidgets = prefs.dashWidgets + id
+        runCatching { widgetHost.startListening() }
+        settingsPanel.refresh()
+        onDashboardChanged()
+    }
+
+    private fun dropPendingWidget() {
+        runCatching { widgetHost.deleteAppWidgetId(pendingWidget) }
+        pendingWidget = 0
+    }
+
+    override fun removeWidget(id: Int) {
+        prefs.dashWidgets = prefs.dashWidgets - id
+        runCatching { widgetHost.deleteAppWidgetId(id) }
+        settingsPanel.refresh()
+        onDashboardChanged()
+    }
+
+    override fun widgetName(id: Int): String =
+        AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.loadLabel(packageManager) ?: "Widget đã gỡ"
+
+    override fun widgetView(id: Int): Pair<View, Int>? {
+        val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(id) ?: return null
+        return runCatching { (widgetHost.createView(this, id, info) as View) to info.minHeight }.getOrNull()
+    }
+
     // ---------------------------------------------------------------- SettingsPanel.Actions
 
     override fun onAppearanceChanged() {
         applyAppearance()
         updateClockAndCalendar()
+        if (dashboard.isOpen) reopenDashboard()
     }
 
     override fun onThemeChanged() {
@@ -1237,6 +1507,16 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == REQ_WIDGET_BIND || requestCode == REQ_WIDGET_SETUP) {
+            val id = pendingWidget
+            when {
+                id == 0 -> Unit
+                resultCode != RESULT_OK -> dropPendingWidget()
+                requestCode == REQ_WIDGET_BIND -> setUpWidget(id)
+                else -> saveWidget(id)
+            }
+            return
+        }
         if (requestCode != REQ_WALLPAPER || resultCode != RESULT_OK || uri == null) return
         val dm = resources.displayMetrics
         lifecycleScope.launch {
@@ -1271,6 +1551,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     override fun openPipLayout() {
         settingsPanel.close()
+        closeDashboard()
         showPipSettingsDialog()
     }
 
@@ -1357,5 +1638,8 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     companion object {
         private const val REQ_LOCATION = 1001
         private const val REQ_WALLPAPER = 1002
+        private const val REQ_WIDGET_BIND = 1003
+        private const val REQ_WIDGET_SETUP = 1004
+        private const val WIDGET_HOST_ID = 1024
     }
 }
