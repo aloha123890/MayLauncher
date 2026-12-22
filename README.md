@@ -31,3 +31,9 @@ Car Launcher tối ưu cho màn hình Android ô tô **1920×1200 (16:10)**, chi
 - **Cài đặt launcher:** `ui/SettingsPanel.kt` (Giao diện, Khung PiP, Hiệu năng, Nút trên Dock, Hệ thống).
 - **Kính lỏng:** `ui/glass/LiquidGlass.kt`, không dùng blur thời gian thực.
 - **Hiệu năng:** `core/PerfProfile.kt` tự chọn mức theo RAM/số nhân; GitHub Actions build bản `release` thay cho `debug`.
+
+## 5. Thay đổi trong v1.4.0
+- Khung app dùng `SurfaceView` thay `TextureView`: video trong khung không còn bắt launcher vẽ lại.
+- `ui/ControlCenter.kt`: Wi-Fi, Bluetooth, dữ liệu di động, điểm phát, âm lượng, độ sáng, thông báo.
+- `ui/glass/Wallpapers.kt`: 6 hình nền có sẵn và chọn ảnh từ máy; kính mờ lấy từ bản nhoè tính sẵn.
+- Tông Sáng/Tối, bộ icon mới, bỏ chữ thừa.

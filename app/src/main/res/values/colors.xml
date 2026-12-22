@@ -1,17 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_root">#0B0F17</color>
-    <color name="bg_surface">#CC141B29</color>
-    <color name="bg_surface_elevated">#E61C2538</color>
-    <color name="bg_dock">#E6101622</color>
-    <color name="stroke_subtle">#2BFFFFFF</color>
-    <color name="stroke_accent">#6638BDF8</color>
-    <color name="accent_cyan">#38BDF8</color>
-    <color name="accent_blue">#3B82F6</color>
-    <color name="accent_green">#22C55E</color>
-    <color name="accent_amber">#F59E0B</color>
-    <color name="accent_red">#EF4444</color>
-    <color name="text_primary">#F8FAFC</color>
-    <color name="text_secondary">#B8C4D6</color>
+    <color name="bg_root">#DCE4EE</color>
+    <color name="text_primary">#141A25</color>
+    <color name="text_secondary">#465166</color>
+    <color name="icon">#1B2230</color>
+    <color name="accent_cyan">#0A6BE0</color>
+    <color name="accent_blue">#0A6BE0</color>
+    <color name="accent_green">#12823E</color>
+    <color name="accent_amber">#B45309</color>
+    <color name="accent_red">#DC2626</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="btn_neutral">#1F0B1B33</color>
+    <color name="track">#1F0B1B33</color>
+    <color name="tile_on">#D9CDE3FD</color>
+    <color name="tile_off">#B8FFFFFF</color>
+    <color name="dialog_top">#FBFFFFFF</color>
+    <color name="dialog_bottom">#FBEBF0F7</color>
+    <color name="card_top">#0D0B1B33</color>
+    <color name="card_bottom">#120B1B33</color>
+    <color name="stroke_subtle">#1F0B1B33</color>
+    <!-- Giữ lại cho file giao diện cũ có thể còn sót trên GitHub -->
+    <color name="stroke_accent">#660A6BE0</color>
+    <color name="bg_dock">#E6FFFFFF</color>
+    <color name="bg_surface">#CCFFFFFF</color>
+    <color name="bg_surface_elevated">#F2FFFFFF</color>
     <color name="text_muted">#64748B</color>
 </resources>

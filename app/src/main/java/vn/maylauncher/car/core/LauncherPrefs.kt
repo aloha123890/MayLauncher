@@ -86,13 +86,17 @@ class LauncherPrefs(context: Context) {
         set(value) = sp.edit().putBoolean("pip_suspend_hidden", value).apply()
 
     var wallpaperId: String
-        get() = sp.getString("ui_wallpaper", "ocean") ?: "ocean"
+        get() = sp.getString("ui_wallpaper", "peaks") ?: "peaks"
         set(value) = sp.edit().putString("ui_wallpaper", value).apply()
 
     /** Độ đậm của kính theo %. */
     var glassDepth: Int
-        get() = sp.getInt("ui_glass_depth", 48).coerceIn(20, 90)
+        get() = sp.getInt("ui_glass_depth", 52).coerceIn(20, 90)
         set(value) = sp.edit().putInt("ui_glass_depth", value).apply()
+
+    var lightTheme: Boolean
+        get() = sp.getBoolean("ui_light", true)
+        set(value) = sp.edit().putBoolean("ui_light", value).apply()
 
     var use24Hour: Boolean
         get() = sp.getBoolean("ui_clock_24h", true)

@@ -9,12 +9,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.MotionEvent
@@ -27,7 +28,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +50,7 @@ import vn.maylauncher.car.pip.EmbeddedAppHost
 import vn.maylauncher.car.telemetry.GpsSpeedTracker
 import vn.maylauncher.car.ui.glass.Glass
 import vn.maylauncher.car.ui.glass.GlassStyle
-import vn.maylauncher.car.ui.glass.GlassWallpaper
+import vn.maylauncher.car.ui.glass.Wallpapers
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     private lateinit var appAdapter: AppDrawerAdapter
     private lateinit var iconLoader: IconLoader
     private lateinit var settingsPanel: SettingsPanel
+    private lateinit var controlCenter: ControlCenter
     private lateinit var perf: PerfProfile
 
     private var fullscreenSlot: Int? = null
@@ -82,7 +83,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     private var appListStale = true
     private var lastBackSentAt = 0L
     private var shownDayKey = -1
-    private val selfUid = Process.myUid()
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -125,6 +125,11 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         perf = PerfProfile.resolve(this, prefs)
         iconLoader = IconLoader(this, lifecycleScope, perf.iconCacheKb)
         settingsPanel = SettingsPanel(binding.settingsOverlay, prefs, this)
+        controlCenter = ControlCenter(
+            binding.controlOverlay,
+            hasNotificationAccess = { mediaBridge.hasNotificationAccess() },
+            openNotificationAccess = { openNotificationAccess() }
+        )
         window.setBackgroundDrawable(null) // rootContainer đã vẽ kín nền, bỏ một lớp vẽ thừa
         applyAppearance()
         registerReceiver(packageReceiver, IntentFilter().apply {
@@ -171,16 +176,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         gpsTracker.start(perf.gpsIntervalMs)
     }
 
-    override fun onStart() {
-        super.onStart()
-        pipHosts.values.forEach { it.setSuspended(false) }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (prefs.suspendWhenHidden) pipHosts.values.forEach { it.setSuspended(true) }
-    }
-
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) iconLoader.clear()
@@ -191,6 +186,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         // Bấm phím Home của xe: đóng các lớp phủ, về màn chính
         closeAppDrawer()
         settingsPanel.close()
+        controlCenter.close()
         exitPaneFullscreen()
     }
 
@@ -204,12 +200,17 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     override fun onDestroy() {
         super.onDestroy()
         clockHandler.removeCallbacks(hudHideRunnable)
+        controlCenter.close()
         runCatching { unregisterReceiver(packageReceiver) }
         pipHosts.values.forEach { it.destroy() }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (controlCenter.isOpen) {
+            controlCenter.close()
+            return
+        }
         if (binding.appDrawerOverlay.visibility == View.VISIBLE) {
             closeAppDrawer()
             return
@@ -237,32 +238,33 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     private fun applyAppearance() {
         Glass.rich = perf.richGlass
+        Glass.light = prefs.lightTheme
         Glass.depth = prefs.glassDepth / 100f
         timeFormat = SimpleDateFormat(if (prefs.use24Hour) "HH:mm" else "h:mm", Locale.getDefault())
 
-        binding.leftDock.background = Glass.surface(this, GlassStyle.DOCK, 30f)
-        binding.cardSpeedClock.background = Glass.surface(this, GlassStyle.CARD, 28f)
-        binding.cardMedia.background = Glass.surface(this, GlassStyle.CARD, 28f)
-        binding.appDrawerOverlay.background = Glass.surface(this, GlassStyle.PANEL, 28f)
-        binding.tvResizeHud.background = Glass.surface(this, GlassStyle.PANEL, 24f)
+        binding.leftDock.background = Glass.surface(binding.leftDock, GlassStyle.DOCK, 30f)
+        binding.cardSpeedClock.background = Glass.surface(binding.cardSpeedClock, GlassStyle.CARD, 28f)
+        binding.cardMedia.background = Glass.surface(binding.cardMedia, GlassStyle.CARD, 28f)
+        binding.appDrawerOverlay.background = Glass.surface(binding.appDrawerOverlay, GlassStyle.PANEL, 28f)
+        binding.tvResizeHud.background = Glass.surface(binding.tvResizeHud, GlassStyle.PANEL, 24f)
         listOf(
             binding.btnDockMap, binding.btnDockMusic, binding.btnDockCar, binding.btnDockApps,
-            binding.btnDockPipConfig, binding.btnDockSettings, binding.btnCloseDrawer
+            binding.btnDockPipConfig, binding.btnDockControls, binding.btnDockSettings, binding.btnCloseDrawer
         ).forEach { it.background = Glass.button(this) }
-        binding.btnDockHome.background = Glass.button(this, active = true)
         binding.btnMediaPrev.background = Glass.button(this, radiusDp = 26f)
         binding.btnMediaNext.background = Glass.button(this, radiusDp = 26f)
         binding.btnMediaPlayPause.background = Glass.button(this, active = true, radiusDp = 31f)
-        binding.ivAlbumArt.background = Glass.surface(this, GlassStyle.BUTTON, 18f)
+        binding.btnMediaPlayPause.imageTintList = ColorStateList.valueOf(Color.WHITE)
+        binding.ivAlbumArt.background = Glass.plain(this, GlassStyle.BUTTON, 18f)
         binding.ivAlbumArt.clipToOutline = true
 
         for (slot in listOf(binding.pipSlot1, binding.pipSlot2, binding.pipSlot3)) {
             if (slot.root !== fullscreenSlot?.let { slotRoot(it) }) {
-                slot.root.background = Glass.surface(this, GlassStyle.CARD, 28f)
+                slot.root.background = Glass.surface(slot.root, GlassStyle.CARD, 28f)
             }
             slot.btnPipBack.background = Glass.button(this, radiusDp = 14f)
             slot.btnPipFullscreen.background = Glass.button(this, radiusDp = 14f)
-            slot.btnPipExitFull.background = Glass.surface(this, GlassStyle.PANEL, 24f)
+            slot.btnPipExitFull.background = Glass.plain(this, GlassStyle.PANEL, 24f)
             // Bo góc video tốn thêm một lượt vẽ, bỏ ở chế độ Tiết kiệm
             slot.pipViewportContainer.clipToOutline = perf.richGlass
         }
@@ -279,12 +281,25 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         wallpaperKey = key
         wallpaperJob?.cancel()
         wallpaperJob = lifecycleScope.launch {
-            val wallpaper = GlassWallpaper.fromId(prefs.wallpaperId)
-            val bmp: Bitmap = withContext(Dispatchers.Default) {
-                wallpaper.render(dm.widthPixels, dm.heightPixels)
-            }
-            binding.rootContainer.background = BitmapDrawable(resources, bmp).apply { isFilterBitmap = true }
+            val id = prefs.wallpaperId
+            val w = dm.widthPixels
+            val h = dm.heightPixels
+            val loaded = withContext(Dispatchers.Default) {
+                runCatching { Wallpapers.load(applicationContext, id, w, h) }.getOrNull()
+            } ?: return@launch
+            Glass.setFrost(loaded.frost, w, h)
+            binding.rootContainer.background = BitmapDrawable(resources, loaded.sharp)
+            redrawGlass()
         }
+    }
+
+    /** Vẽ lại các mặt kính khi nền hoặc vị trí của chúng đổi, để phần nhoè khớp với ảnh nền. */
+    private fun redrawGlass() {
+        listOf(
+            binding.leftDock, binding.cardSpeedClock, binding.cardMedia, binding.appDrawerOverlay,
+            binding.pipSlot1.root, binding.pipSlot2.root, binding.pipSlot3.root
+        ).forEach { it.invalidate() }
+        if (settingsPanel.isOpen) binding.settingsOverlay.getChildAt(0)?.invalidate()
     }
 
     // ---------------------------------------------------------------- Phóng to một khung PiP
@@ -318,7 +333,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         pane.pipHeader.visibility = View.VISIBLE
         pane.btnPipExitFull.visibility = View.GONE
         pane.root.setPadding(pad, pad, pad, pad)
-        pane.root.background = Glass.surface(this, GlassStyle.CARD, 28f)
+        pane.root.background = Glass.surface(pane.root, GlassStyle.CARD, 28f)
         (pane.pipViewportContainer.layoutParams as ViewGroup.MarginLayoutParams).topMargin = dpToPx(6)
         pane.pipViewportContainer.clipToOutline = perf.richGlass
         val rootPad = dpToPx(12)
@@ -351,35 +366,18 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         pipSlotBindings[2] = binding.pipSlot2
         pipSlotBindings[3] = binding.pipSlot3
 
-        val isSystem = selfUid == Process.SYSTEM_UID
-        binding.tvDockModeBadge.text = if (isSystem) "SYS" else "STD"
-        binding.tvDockModeBadge.setTextColor(
-            ContextCompat.getColor(this, if (isSystem) R.color.accent_green else R.color.accent_cyan)
-        )
-
-        val badgeColors = mapOf(
-            1 to R.color.accent_cyan,
-            2 to R.color.accent_green,
-            3 to R.color.accent_amber
-        )
-
         val lockOrient = prefs.lockPipOrientation
         for (slot in 1..3) {
             val slotBinding = pipSlotBindings[slot] ?: continue
-            slotBinding.tvPipSlotBadge.text = "PiP $slot"
-            slotBinding.tvPipSlotBadge.setTextColor(
-                ContextCompat.getColor(this, badgeColors[slot] ?: R.color.accent_cyan)
-            )
-            slotBinding.tvPipEmptyTitle.text = "Khung PiP $slot"
-            slotBinding.tvPipDpi.text = prefs.getPipDpi(slot).toString()
-
-            val host = EmbeddedAppHost(this, slot, slotBinding.pipTextureView) { status ->
+            val host = EmbeddedAppHost(this, slot, slotBinding.pipSurface) { status ->
                 runOnUiThread {
                     slotBinding.tvPipModeHint.text = status
+                    slotBinding.tvPipModeHint.visibility = View.VISIBLE
                 }
             }
             host.setOrientationLock(lockOrient)
             host.setRenderScale(perf.renderScale)
+            host.pauseWhenHidden = prefs.suspendWhenHidden
             pipHosts[slot] = host
 
             slotBinding.tvPipAppName.setOnClickListener {
@@ -389,14 +387,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
             slotBinding.btnQuickPickPipApp.setOnClickListener {
                 lastFocusedPipSlot = slot
                 showAppDrawer(pickSlot = slot)
-            }
-            slotBinding.tvPipDpi.setOnClickListener {
-                lastFocusedPipSlot = slot
-                val current = prefs.getPipDpi(slot)
-                val nextDpi = dpiSteps[(dpiSteps.indexOf(current) + 1) % dpiSteps.size]
-                prefs.setPipDpi(slot, nextDpi)
-                slotBinding.tvPipDpi.text = nextDpi.toString()
-                host.updateDpi(nextDpi)
             }
             slotBinding.btnPipBack.setOnClickListener { sendBackToSlot(slot) }
             slotBinding.btnPipFullscreen.setOnClickListener { enterPaneFullscreen(slot) }
@@ -754,12 +744,16 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
             }
         }
 
+        // Cột tiện ích đã có đồng hồ lớn thì không lặp lại giờ trên dock
+        binding.tvDockTime.visibility = if (mode.showWidgets) View.GONE else View.VISIBLE
+
         if (syncVirtualDisplays) {
             binding.workspaceContainer.post {
                 val activeSlots = slotOrder.take(mode.visiblePipCount).toSet()
                 for (slot in activeSlots) {
                     pipHosts[slot]?.syncSize()
                 }
+                redrawGlass()
             }
         }
     }
@@ -780,12 +774,11 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
                 host?.release()
             } else {
                 val slotBinding = pipSlotBindings[slot]
-                slotBinding?.tvPipDpi?.text = prefs.getPipDpi(slot).toString()
                 val pkg = prefs.getPipPackage(slot)
                 if (pkg.isBlank()) {
-                    slotBinding?.tvPipAppName?.text = "Chạm để chọn ứng dụng"
+                    slotBinding?.tvPipAppName?.text = ""
                     slotBinding?.pipEmptyState?.visibility = View.VISIBLE
-                    slotBinding?.pipTextureView?.visibility = View.GONE
+                    slotBinding?.pipSurface?.visibility = View.GONE
                 } else if (host?.isRunning(pkg) == true) {
                     // Đang chạy sẵn: chỉ cập nhật, không mở lại
                     slotBinding?.tvPipAppName?.text = getAppLabelOrPackage(pkg)
@@ -804,10 +797,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
     private fun setupDock() {
-        binding.btnDockHome.setOnClickListener {
-            closeAppDrawer()
-            settingsPanel.close()
-        }
+        binding.btnDockControls.setOnClickListener { controlCenter.toggle() }
         binding.btnDockMap.setOnClickListener {
             closeAppDrawer()
             settingsPanel.close()
@@ -851,13 +841,11 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         mediaBridge = MediaBridge(this) { info ->
             runOnUiThread {
                 if (info == null) {
-                    binding.tvMediaSource.text = "MEDIA"
                     binding.tvMediaTitle.setText(R.string.no_media_playing)
                     binding.tvMediaArtist.setText(R.string.no_media_subtitle)
                     binding.ivAlbumArt.setImageResource(R.drawable.ic_music)
                     binding.btnMediaPlayPause.setImageResource(R.drawable.ic_play)
                 } else {
-                    binding.tvMediaSource.text = info.sourcePackage.substringAfterLast('.').uppercase()
                     binding.tvMediaTitle.text = info.title
                     binding.tvMediaArtist.text = info.artist
                     if (info.albumArt != null) {
@@ -882,10 +870,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         gpsTracker = GpsSpeedTracker(this) { kmh, hasFix ->
             runOnUiThread {
                 binding.tvSpeedValue.text = kmh.toString()
-                binding.tvGpsStatus.text = if (hasFix) "GPS: Sẵn sàng" else "GPS: Đang tìm"
-                binding.tvGpsStatus.setTextColor(
-                    ContextCompat.getColor(this, if (hasFix) R.color.accent_green else R.color.accent_amber)
-                )
+                binding.tvGpsStatus.visibility = if (hasFix) View.GONE else View.VISIBLE
             }
         }
         if (!gpsTracker.hasLocationPermission()) {
@@ -924,7 +909,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         pickingPipSlot = pickSlot
         onPickedFromSettingsCallback = onPicked
         binding.tvDrawerTitle.text = if (pickSlot != null) {
-            "Chọn App cho Khung PiP $pickSlot (Chạm 1 lần)"
+            "Chọn ứng dụng cho khung $pickSlot"
         } else {
             getString(R.string.all_apps)
         }
@@ -961,12 +946,12 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     private fun showPinOptionsDialog(app: InstalledApp) {
         val options = arrayOf(
-            "Mở trong Khung PiP 1",
-            "Mở trong Khung PiP 2",
-            "Mở trong Khung PiP 3",
-            "Gán vào nút Bản đồ (Dock)",
-            "Gán vào nút Nhạc (Dock)",
-            "Gán vào nút Xe / Mazda Connect (Dock)"
+            "Mở trong khung 1",
+            "Mở trong khung 2",
+            "Mở trong khung 3",
+            "Gán vào nút Bản đồ",
+            "Gán vào nút Nhạc",
+            "Gán vào nút Xe"
         )
         AlertDialog.Builder(this)
             .setTitle(app.label)
@@ -1147,11 +1132,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
         lastFocusedPipSlot = slot
         prefs.setPipPackage(slot, pkg)
         slotBinding.tvPipAppName.text = appLabel
-        slotBinding.tvPipDpi.text = prefs.getPipDpi(slot).toString()
 
         if (host.isSystemCapable) {
             slotBinding.pipEmptyState.visibility = View.GONE
-            slotBinding.pipTextureView.visibility = View.VISIBLE
+            slotBinding.pipSurface.visibility = View.VISIBLE
         }
         host.setOrientationLock(prefs.lockPipOrientation)
         host.embedPackage(pkg, prefs.getPipDpi(slot), delayMs)
@@ -1195,7 +1179,7 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
             cal.get(Calendar.MONTH) + 1,
             cal.get(Calendar.YEAR)
         )
-        binding.tvLunarDate.text = "Âm lịch: ${lunar.formatShort()}"
+        binding.tvLunarDate.text = "${lunar.day}/${lunar.month}${if (lunar.isLeap) " nhuận" else ""} âm lịch"
     }
 
     // ---------------------------------------------------------------- SettingsPanel.Actions
@@ -1203,6 +1187,51 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     override fun onAppearanceChanged() {
         applyAppearance()
         updateClockAndCalendar()
+    }
+
+    override fun onThemeChanged() {
+        appInstance.applyTheme()
+        clockHandler.post { recreate() } // màu chữ và icon đổi theo tài nguyên nên cần dựng lại màn hình
+    }
+
+    override fun loadWallpaperThumb(id: String, onReady: (Bitmap) -> Unit) {
+        lifecycleScope.launch {
+            val bmp = withContext(Dispatchers.Default) {
+                runCatching { Wallpapers.thumbnail(applicationContext, id) }.getOrNull()
+            }
+            if (bmp != null) onReady(bmp)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun pickWallpaperImage() {
+        // Nhiều ROM màn ô tô không có trình chọn tệp chuẩn nên thử lần lượt hai cách
+        for (action in listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)) {
+            val intent = Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+            if (runCatching { startActivityForResult(intent, REQ_WALLPAPER) }.isSuccess) return
+        }
+        Toast.makeText(this, "Máy này chưa có ứng dụng chọn ảnh", Toast.LENGTH_SHORT).show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != REQ_WALLPAPER || resultCode != RESULT_OK || uri == null) return
+        val dm = resources.displayMetrics
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                Wallpapers.importCustom(applicationContext, uri, dm.widthPixels, dm.heightPixels)
+            }
+            if (saved) {
+                prefs.wallpaperId = Wallpapers.CUSTOM
+                wallpaperKey = "" // cùng tên nhưng nội dung ảnh đã khác
+                applyWallpaper()
+                settingsPanel.refresh()
+            } else {
+                Toast.makeText(this@MainActivity, "Không đọc được ảnh này", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     override fun onPerformanceChanged() {
@@ -1214,7 +1243,10 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
     }
 
     override fun onPipPrefsChanged() {
-        pipHosts.values.forEach { it.setOrientationLock(prefs.lockPipOrientation) }
+        pipHosts.values.forEach {
+            it.setOrientationLock(prefs.lockPipOrientation)
+            it.pauseWhenHidden = prefs.suspendWhenHidden
+        }
     }
 
     override fun openPipLayout() {
@@ -1262,11 +1294,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     override fun systemReport(): String = SystemProbe.formatReport(SystemProbe.inspect(this))
 
-    override fun licenseReport(): String {
-        val lic = appInstance.licenseManager.getState()
-        return "Gói: ${lic.tier}\n${lic.note}"
-    }
-
     override fun checkOta(onStatus: (String) -> Unit) {
         onStatus("Đang kiểm tra bản cập nhật...")
         lifecycleScope.launch {
@@ -1309,5 +1336,6 @@ class MainActivity : AppCompatActivity(), SettingsPanel.Actions {
 
     companion object {
         private const val REQ_LOCATION = 1001
+        private const val REQ_WALLPAPER = 1002
     }
 }

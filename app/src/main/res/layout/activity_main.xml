@@ -12,7 +12,6 @@
         android:id="@+id/leftDock"
         android:layout_width="90dp"
         android:layout_height="0dp"
-        android:background="@drawable/bg_dock_panel"
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingHorizontal="8dp"
@@ -30,39 +29,16 @@
             android:textColor="@color/text_primary"
             android:textSize="19sp" />
 
-        <TextView
-            android:id="@+id/tvDockModeBadge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="@drawable/bg_pill_badge"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="2dp"
-            android:text="STD"
-            android:textColor="@color/accent_cyan"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-
         <View
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1" />
 
         <ImageButton
-            android:id="@+id/btnDockHome"
-            android:layout_width="58dp"
-            android:layout_height="58dp"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_dock_button_active"
-            android:contentDescription="Home"
-            android:src="@drawable/ic_home" />
-
-        <ImageButton
             android:id="@+id/btnDockMap"
             android:layout_width="58dp"
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_dock_button"
             android:contentDescription="Bản đồ"
             android:src="@drawable/ic_map" />
 
@@ -71,7 +47,6 @@
             android:layout_width="58dp"
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_dock_button"
             android:contentDescription="Nhạc"
             android:src="@drawable/ic_music" />
 
@@ -80,7 +55,6 @@
             android:layout_width="58dp"
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_dock_button"
             android:contentDescription="Xe / Mazda Connect"
             android:src="@drawable/ic_car" />
 
@@ -89,7 +63,6 @@
             android:layout_width="58dp"
             android:layout_height="58dp"
             android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_dock_button"
             android:contentDescription="Ứng dụng"
             android:src="@drawable/ic_apps" />
 
@@ -97,7 +70,6 @@
             android:id="@+id/btnDockPipConfig"
             android:layout_width="58dp"
             android:layout_height="58dp"
-            android:background="@drawable/bg_dock_button_active"
             android:contentDescription="Cài đặt 1-3 PiP"
             android:src="@drawable/ic_pip_layout" />
 
@@ -107,11 +79,18 @@
             android:layout_weight="1" />
 
         <ImageButton
+            android:id="@+id/btnDockControls"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
+            android:layout_marginBottom="8dp"
+            android:contentDescription="Bảng điều khiển"
+            android:src="@drawable/ic_controls" />
+
+        <ImageButton
             android:id="@+id/btnDockSettings"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:background="@drawable/bg_dock_button"
-            android:contentDescription="Cài đặt hệ thống"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
+            android:contentDescription="Cài đặt"
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
@@ -190,7 +169,7 @@
                         android:background="@drawable/bg_pill_badge"
                         android:paddingHorizontal="10dp"
                         android:paddingVertical="4dp"
-                        android:text="GPS: Chờ"
+                        android:text="Đang tìm GPS"
                         android:textColor="@color/accent_amber"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -270,7 +249,6 @@
                         android:id="@+id/ivAlbumArt"
                         android:layout_width="72dp"
                         android:layout_height="72dp"
-                        android:background="@drawable/bg_dock_button"
                         android:contentDescription="Ảnh bìa nhạc"
                         android:padding="6dp"
                         android:scaleType="centerCrop"
@@ -282,15 +260,6 @@
                         android:layout_marginStart="12dp"
                         android:layout_weight="1"
                         android:orientation="vertical">
-
-                        <TextView
-                            android:id="@+id/tvMediaSource"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="MEDIA"
-                            android:textColor="@color/accent_green"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/tvMediaTitle"
@@ -324,7 +293,7 @@
                     android:layout_marginBottom="6dp"
                     android:text="@string/grant_media_access"
                     android:textAllCaps="false"
-                    android:textColor="@color/bg_root"
+                    android:textColor="@color/on_accent"
                     android:textSize="12sp"
                     android:visibility="gone"
                     app:backgroundTint="@color/accent_amber"
@@ -341,7 +310,6 @@
                         android:id="@+id/btnMediaPrev"
                         android:layout_width="52dp"
                         android:layout_height="52dp"
-                        android:background="@drawable/bg_media_control_btn"
                         android:contentDescription="Bài trước"
                         android:src="@drawable/ic_prev" />
 
@@ -350,7 +318,6 @@
                         android:layout_width="62dp"
                         android:layout_height="62dp"
                         android:layout_marginHorizontal="18dp"
-                        android:background="@drawable/bg_play_btn"
                         android:contentDescription="Phát / Tạm dừng"
                         android:src="@drawable/ic_play" />
 
@@ -358,7 +325,6 @@
                         android:id="@+id/btnMediaNext"
                         android:layout_width="52dp"
                         android:layout_height="52dp"
-                        android:background="@drawable/bg_media_control_btn"
                         android:contentDescription="Bài kế tiếp"
                         android:src="@drawable/ic_next" />
                 </LinearLayout>
@@ -422,7 +388,6 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:background="@drawable/bg_dock_panel"
             android:elevation="20dp"
             android:paddingHorizontal="18dp"
             android:paddingVertical="10dp"
@@ -467,19 +432,10 @@
                 android:textSize="22sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="14dp"
-                android:text="Chạm để mở • Giữ lâu để gán PiP 1/2/3 hoặc Dock"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-
             <ImageButton
                 android:id="@+id/btnCloseDrawer"
                 android:layout_width="44dp"
                 android:layout_height="44dp"
-                android:background="@drawable/bg_dock_button"
                 android:contentDescription="Đóng"
                 android:src="@drawable/ic_close" />
         </LinearLayout>
@@ -506,6 +462,19 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/leftDock"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- 5. CONTROL CENTER (chạm ra ngoài để đóng) -->
+    <FrameLayout
+        android:id="@+id/controlOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#40000000"
+        android:clickable="true"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -1,13 +1,18 @@
 package vn.maylauncher.car.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.GridLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -18,7 +23,7 @@ import vn.maylauncher.car.core.LauncherPrefs
 import vn.maylauncher.car.core.PerfMode
 import vn.maylauncher.car.ui.glass.Glass
 import vn.maylauncher.car.ui.glass.GlassStyle
-import vn.maylauncher.car.ui.glass.GlassWallpaper
+import vn.maylauncher.car.ui.glass.Wallpapers
 
 /**
  * Mục cài đặt riêng của launcher. Phủ lên màn chính nên app trong khung PiP vẫn chạy.
@@ -33,6 +38,9 @@ class SettingsPanel(
 ) {
     interface Actions {
         fun onAppearanceChanged()
+        fun onThemeChanged()
+        fun pickWallpaperImage()
+        fun loadWallpaperThumb(id: String, onReady: (Bitmap) -> Unit)
         fun onPerformanceChanged()
         fun onPipPrefsChanged()
         fun openPipLayout()
@@ -41,7 +49,6 @@ class SettingsPanel(
         fun performanceReport(): String
         fun freeMemory()
         fun systemReport(): String
-        fun licenseReport(): String
         fun checkOta(onStatus: (String) -> Unit)
         fun openDefaultLauncherSettings()
         fun openNotificationAccess()
@@ -61,7 +68,7 @@ class SettingsPanel(
 
     private val pages = listOf(
         Page("Giao diện") { appearance(it) },
-        Page("Khung PiP") { pip(it) },
+        Page("Khung") { pip(it) },
         Page("Hiệu năng") { performance(it) },
         Page("Nút trên Dock") { dock(it) },
         Page("Hệ thống") { system(it) }
@@ -84,20 +91,22 @@ class SettingsPanel(
         scroll = null
     }
 
+    /** Dựng lại trang đang xem, dùng khi dữ liệu bên ngoài vừa đổi. */
+    fun refresh() {
+        if (isOpen) showPage(pageIndex)
+    }
+
     // ---------------------------------------------------------------- Các trang
 
     private fun appearance(p: LinearLayout) {
-        choice(
-            p, "Hình nền", "Vẽ sẵn một lần, không tốn hiệu năng khi chạy",
-            GlassWallpaper.values().map { it.id to it.label }, { prefs.wallpaperId }
-        ) {
-            prefs.wallpaperId = it
-            actions.onAppearanceChanged()
+        wallpapers(p)
+        choice(p, "Tông màu", null, listOf(true to "Sáng", false to "Tối"), { prefs.lightTheme }) {
+            if (prefs.lightTheme != it) {
+                prefs.lightTheme = it
+                actions.onThemeChanged()
+            }
         }
-        choice(
-            p, "Độ trong của kính", "Chọn Đậm nếu chữ khó đọc khi trời nắng",
-            Glass.depthOptions, { prefs.glassDepth }
-        ) {
+        choice(p, "Độ đậm của kính", null, Glass.depthOptions, { prefs.glassDepth }) {
             prefs.glassDepth = it
             actions.onAppearanceChanged()
         }
@@ -107,19 +116,73 @@ class SettingsPanel(
         }
     }
 
+    private fun wallpapers(p: LinearLayout) {
+        val box = card(p, horizontal = false)
+        box.addView(labels("Hình nền", null))
+        val grid = GridLayout(ctx).apply { columnCount = 4 }
+        val tiles = ArrayList<Pair<String, View>>()
+        fun mark() = tiles.forEach { (id, view) ->
+            view.foreground = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                if (id == prefs.wallpaperId) {
+                    setStroke(dp(4), ContextCompat.getColor(ctx, R.color.accent_cyan))
+                }
+            }
+        }
+        fun addTile(view: View) {
+            val lp = GridLayout.LayoutParams(
+                GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)
+            )
+            lp.width = 0
+            lp.height = dp(104)
+            lp.setMargins(0, dp(12), dp(12), 0)
+            grid.addView(view, lp)
+        }
+        val ids = Wallpapers.builtIn.map { it.id to it.label } +
+            if (Wallpapers.hasCustom(ctx)) listOf(Wallpapers.CUSTOM to "Ảnh của bạn") else emptyList()
+        for ((id, label) in ids) {
+            val image = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    setColor(ContextCompat.getColor(ctx, R.color.track))
+                    cornerRadius = dp(18).toFloat()
+                }
+                clipToOutline = true
+                contentDescription = label
+                setOnClickListener {
+                    prefs.wallpaperId = id
+                    mark()
+                    actions.onAppearanceChanged()
+                }
+            }
+            actions.loadWallpaperThumb(id) { image.setImageBitmap(it) }
+            tiles.add(id to image)
+            addTile(image)
+        }
+        val pick = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            setImageResource(R.drawable.ic_image)
+            background = Glass.button(ctx, radiusDp = 18f)
+            contentDescription = "Chọn ảnh từ máy"
+            setOnClickListener { actions.pickWallpaperImage() }
+        }
+        addTile(pick)
+        mark()
+        box.addView(grid, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
     private fun pip(p: LinearLayout) {
-        action(p, "Bố cục và ứng dụng từng khung", "1 đến 3 khung, tỷ lệ, DPI, ứng dụng mặc định", "Mở") {
+        action(p, "Bố cục và ứng dụng", null, "Mở") {
             actions.openPipLayout()
         }
         toggle(
-            p, "Khoá xoay trong khung",
-            "Từ Android 10. Android 9 không khoá được nhưng hình vẫn giữ thẳng",
+            p, "Khoá xoay trong khung", null,
             prefs.lockPipOrientation
         ) {
             prefs.lockPipOrientation = it
             actions.onPipPrefsChanged()
         }
-        toggle(p, "Mở lại ứng dụng khi khởi động", "Tự chạy lại các ứng dụng đang ở trong khung", prefs.autoRestorePip) {
+        toggle(p, "Mở lại ứng dụng khi khởi động", null, prefs.autoRestorePip) {
             prefs.autoRestorePip = it
         }
     }
@@ -131,14 +194,14 @@ class SettingsPanel(
             report.text = actions.performanceReport()
         }
         choice(
-            p, "Chế độ", "Tự động chọn theo RAM và số nhân của máy",
+            p, "Chế độ", null,
             PerfMode.values().map { it to it.label }, { prefs.perfMode }
         ) {
             prefs.perfMode = it
             refresh()
         }
         choice(
-            p, "Độ nét khung PiP", "Thấp hơn thì nhẹ GPU hơn, cỡ chữ trong app giữ nguyên",
+            p, "Độ nét khung", null,
             listOf(0 to "Theo chế độ", 60 to "60%", 75 to "75%", 85 to "85%", 100 to "100%"),
             { prefs.renderScalePercent }
         ) {
@@ -146,11 +209,13 @@ class SettingsPanel(
             refresh()
         }
         toggle(
-            p, "Ngừng dựng khung khi launcher bị che",
-            "Tiết kiệm nhất, nhưng video hoặc nhạc trong khung có thể dừng theo",
+            p, "Tạm dừng khung khi mở app khác", "Nhẹ máy hơn, nhưng nhạc trong khung sẽ ngừng",
             prefs.suspendWhenHidden
-        ) { prefs.suspendWhenHidden = it }
-        action(p, "Giải phóng bộ nhớ của launcher", "Xoá icon và ảnh tạm đang giữ trong RAM", "Dọn") {
+        ) {
+            prefs.suspendWhenHidden = it
+            actions.onPipPrefsChanged()
+        }
+        action(p, "Dọn bộ nhớ tạm", null, "Dọn") {
             actions.freeMemory()
             report.text = actions.performanceReport()
         }
@@ -164,23 +229,21 @@ class SettingsPanel(
 
     private fun system(p: LinearLayout) {
         val ota = note(p, "Chưa kiểm tra cập nhật.")
-        action(p, "Cập nhật launcher", "Kiểm tra và cài bản mới", "Kiểm tra") {
+        action(p, "Cập nhật", null, "Kiểm tra") {
             actions.checkOta { ota.text = it }
         }
         action(p, "Đặt làm màn hình chính", null, "Mở") { actions.openDefaultLauncherSettings() }
         action(p, "Quyền đọc nhạc đang phát", null, "Mở") { actions.openNotificationAccess() }
         action(p, "Cài đặt Android", null, "Mở") { actions.openAndroidSettings() }
         note(p, actions.systemReport()).typeface = Typeface.MONOSPACE
-        note(p, actions.licenseReport())
     }
 
     // ---------------------------------------------------------------- Khung
 
     private fun buildShell(): View {
-        val row = LinearLayout(ctx).apply {
-            background = Glass.surface(ctx, GlassStyle.PANEL, 28f)
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-        }
+        val row = LinearLayout(ctx)
+        row.background = Glass.surface(row, GlassStyle.PANEL, 28f)
+        row.setPadding(dp(18), dp(18), dp(18), dp(18))
         val nav = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         nav.addView(text("Cài đặt", 24f, R.color.text_primary, bold = true).apply {
             setPadding(dp(14), dp(4), 0, dp(16))
@@ -222,6 +285,7 @@ class SettingsPanel(
         pageIndex = index
         tabs.forEachIndexed { i, tab ->
             tab.background = Glass.button(ctx, active = i == index, radiusDp = 18f)
+            tab.setTextColor(textOn(i == index))
         }
         val body = content ?: return
         body.removeAllViews()
@@ -235,7 +299,7 @@ class SettingsPanel(
         val view = LinearLayout(ctx).apply {
             orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             if (horizontal) gravity = Gravity.CENTER_VERTICAL
-            background = Glass.surface(ctx, GlassStyle.BUTTON, 20f)
+            background = Glass.plain(ctx, GlassStyle.BUTTON, 20f)
             setPadding(dp(18), dp(14), dp(18), dp(14))
         }
         parent.addView(view, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) })
@@ -285,6 +349,7 @@ class SettingsPanel(
             val now = current()
             options.forEachIndexed { i, option ->
                 chips[i].background = Glass.button(ctx, active = option.first == now, radiusDp = 23f)
+                chips[i].setTextColor(textOn(option.first == now))
             }
         }
         for (option in options) {
@@ -319,6 +384,9 @@ class SettingsPanel(
             background = Glass.button(ctx, active, 23f)
             setOnClickListener { onClick() }
         }
+
+    private fun textOn(active: Boolean): Int =
+        if (active) Color.WHITE else ContextCompat.getColor(ctx, R.color.text_primary)
 
     private fun chipParams() = LinearLayout.LayoutParams(WRAP, dp(46))
 

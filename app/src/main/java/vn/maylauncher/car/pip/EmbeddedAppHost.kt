@@ -6,10 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Matrix
 import android.graphics.Rect
-import android.graphics.SurfaceTexture
+import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.hardware.input.InputManager
+import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -22,7 +23,8 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import java.lang.reflect.Method
 import kotlin.math.abs
@@ -30,21 +32,23 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Chạy một ứng dụng thật trong VirtualDisplay, vẽ ra TextureView.
+ * Chạy một ứng dụng thật trong VirtualDisplay, hiện ra SurfaceView.
+ *
+ * SurfaceView được hệ thống ghép thẳng lên màn hình: video chạy trong khung không bắt launcher
+ * vẽ lại như TextureView. Đây là khác biệt lớn nhất về độ mượt trên máy yếu.
  *
  * Ba hệ toạ độ:
- *  - view:    kích thước TextureView trên màn hình
- *  - buffer:  kích thước VirtualDisplay (= view * renderScale)
+ *  - view:    kích thước SurfaceView trên màn hình
+ *  - buffer:  kích thước VirtualDisplay (= view * renderScale), hệ thống tự kéo cho vừa view
  *  - logical: kích thước app nhìn thấy (= buffer, hoặc buffer đảo chiều khi app xoay màn)
  *
  * VirtualDisplay được tạo KHÔNG kèm cờ ROTATES_WITH_CONTENT, nên khi app xoay màn hệ thống tự
- * giữ hình thẳng và thêm viền đen. Vì vậy không được xoay TextureView lần nữa;
- * chỉ cần quy đổi toạ độ chạm qua phần viền đó.
+ * giữ hình thẳng và thêm viền đen; chỉ cần quy đổi toạ độ chạm qua phần viền đó.
  */
 class EmbeddedAppHost(
     private val context: Context,
     private val slotIndex: Int,
-    private val textureView: TextureView,
+    private val surfaceView: SurfaceView,
     private val onStatusChanged: (String) -> Unit
 ) {
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -52,7 +56,8 @@ class EmbeddedAppHost(
     private val handler = Handler(Looper.getMainLooper())
 
     private var virtualDisplay: VirtualDisplay? = null
-    private var outputSurface: Surface? = null
+    private var viewSurface: Surface? = null
+    private var hiddenReader: ImageReader? = null
     private var inputForwarder: Any? = null
 
     private var currentPackage: String? = null
@@ -64,10 +69,8 @@ class EmbeddedAppHost(
     private var bufferDpi = 0
     private var lastRotation = Surface.ROTATION_0
     private var dragging = false
-    private var suspended = false
     private var lockOrientation = true
 
-    private val contentMatrix = Matrix()
     private val touchMatrix = Matrix()
     private val point = FloatArray(2)
     private var pointerProps = arrayOf<MotionEvent.PointerProperties>()
@@ -75,7 +78,10 @@ class EmbeddedAppHost(
 
     val isSystemCapable: Boolean = Process.myUid() == Process.SYSTEM_UID
 
-    private val resizeRunnable = Runnable { applyViewSize(force = false) }
+    /** Bật: app trong khung tạm dừng khi launcher bị che. Tắt: nhạc/video vẫn chạy nền. */
+    var pauseWhenHidden = false
+
+    private val resizeRunnable = Runnable { applyViewSize() }
     private val launchRunnable = Runnable { currentPackage?.let { launchIntoDisplay(it) } }
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -88,36 +94,39 @@ class EmbeddedAppHost(
             if (rotation == lastRotation) return
             lastRotation = rotation
             if (rotation != Surface.ROTATION_0 && lockOrientation) lockDisplayRotation(displayId)
-            updateViewportTransform()
+            updateTouchMatrix()
         }
     }
 
     init {
         displayManager.registerDisplayListener(displayListener, handler)
 
-        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                if (currentPackage == null || !isSystemCapable) return
-                createDisplay(st, width, height)
-                scheduleLaunch(180L)
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                viewSurface = holder.surface
+                runCatching { virtualDisplay?.surface = holder.surface }
+                closeHiddenReader()
             }
 
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                if (virtualDisplay != null && bufferW > 0) {
-                    // TextureView vừa tự đổi buffer theo view; trả lại đúng cỡ VirtualDisplay
-                    // để hình chỉ co giãn, không bị cắt, cho tới khi đổi cỡ thật.
-                    st.setDefaultBufferSize(bufferW, bufferH)
-                    updateViewportTransform()
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (virtualDisplay != null) {
+                    commitSize(width, height)
+                } else if (currentPackage != null && isSystemCapable) {
+                    createDisplay()
+                    scheduleLaunch(180L)
                 }
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                viewSurface = null
+                runCatching { virtualDisplay?.surface = if (pauseWhenHidden) null else hiddenSurface() }
+            }
+        })
+        surfaceView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                updateTouchMatrix()
                 if (!dragging) scheduleResize()
             }
-
-            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                releaseDisplay()
-                return true
-            }
-
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
         }
 
         attachTouch()
@@ -125,7 +134,7 @@ class EmbeddedAppHost(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachTouch() {
-        textureView.setOnTouchListener { _, event ->
+        surfaceView.setOnTouchListener { _, event ->
             val display = virtualDisplay?.display
             if (display == null || !isSystemCapable) {
                 false
@@ -146,17 +155,12 @@ class EmbeddedAppHost(
         requestedDpi = dpi
         if (!isSystemCapable) return launchFallback(packageName)
 
-        textureView.visibility = View.VISIBLE
-        val st = textureView.surfaceTexture
-        if (textureView.isAvailable && st != null && textureView.width > 0 && textureView.height > 0) {
-            if (virtualDisplay == null) {
-                createDisplay(st, textureView.width, textureView.height)
-            } else {
-                applyViewSize(force = false)
-            }
+        surfaceView.visibility = View.VISIBLE
+        if (viewSurface != null && surfaceView.width > 0 && surfaceView.height > 0) {
+            if (virtualDisplay == null) createDisplay() else applyViewSize()
             scheduleLaunch(delayMs)
         }
-        // Chưa có surface: onSurfaceTextureAvailable sẽ mở app.
+        // Chưa có surface: surfaceChanged sẽ mở app.
         return true
     }
 
@@ -179,21 +183,14 @@ class EmbeddedAppHost(
 
     fun updateDpi(newDpi: Int) {
         requestedDpi = newDpi
-        applyViewSize(force = false)
+        applyViewSize()
     }
 
     fun setRenderScale(scale: Float) {
         val value = scale.coerceIn(0.5f, 1f)
         if (abs(value - renderScale) < 0.01f) return
         renderScale = value
-        applyViewSize(force = false)
-    }
-
-    /** Ngừng dựng hình khi launcher bị che hoàn toàn. App trong ô có thể bị hệ thống tạm dừng. */
-    fun setSuspended(value: Boolean) {
-        if (suspended == value) return
-        suspended = value
-        runCatching { virtualDisplay?.surface = if (value) null else outputSurface }
+        applyViewSize()
     }
 
     fun sendBackKey() {
@@ -220,7 +217,7 @@ class EmbeddedAppHost(
     fun clearSlot() {
         currentPackage = null
         release()
-        textureView.visibility = View.GONE
+        surfaceView.visibility = View.GONE
     }
 
     fun release() {
@@ -249,61 +246,59 @@ class EmbeddedAppHost(
 
     private fun scaledDpi(): Int = (requestedDpi * renderScale).roundToInt().coerceAtLeast(80)
 
-    private fun applyViewSize(force: Boolean) {
-        val st = textureView.surfaceTexture ?: return
-        if (!textureView.isAvailable || textureView.width <= 0 || textureView.height <= 0) return
+    private fun applyViewSize() {
+        if (surfaceView.width <= 0 || surfaceView.height <= 0) return
         val vd = virtualDisplay
         if (vd == null) {
-            if (currentPackage != null && isSystemCapable) {
-                createDisplay(st, textureView.width, textureView.height)
+            if (currentPackage != null && isSystemCapable && viewSurface != null) {
+                createDisplay()
                 scheduleLaunch(160L)
             }
             return
         }
-        val w = scaled(textureView.width)
-        val h = scaled(textureView.height)
-        val dpi = scaledDpi()
-        if (!force && w == bufferW && h == bufferH && dpi == bufferDpi) {
-            updateViewportTransform()
-            return
-        }
-        try {
-            // Đổi cỡ tại chỗ: app nhận cấu hình mới và chạy tiếp, không bị mở lại.
-            st.setDefaultBufferSize(w, h)
-            vd.resize(w, h, dpi)
-            bufferW = w
-            bufferH = h
-            bufferDpi = dpi
-            updateViewportTransform()
-        } catch (e: Exception) {
-            Log.w(TAG, "Slot $slotIndex resize failed, recreating: ${e.message}")
-            createDisplay(st, textureView.width, textureView.height)
-            scheduleLaunch(160L)
+        val w = scaled(surfaceView.width)
+        val h = scaled(surfaceView.height)
+        if (w == bufferW && h == bufferH) {
+            commitSize(w, h) // chỉ đổi DPI (nếu có)
+        } else {
+            // Buffer đổi cỡ trước, surfaceChanged() sẽ đổi cỡ màn ảo theo: app chạy tiếp, không bị mở lại
+            surfaceView.holder.setFixedSize(w, h)
+            if (viewSurface == null) commitSize(w, h)
         }
     }
 
-    private fun createDisplay(st: SurfaceTexture, viewW: Int, viewH: Int) {
-        releaseDisplay()
-        if (viewW <= 0 || viewH <= 0) return
-        val w = scaled(viewW)
-        val h = scaled(viewH)
+    private fun commitSize(w: Int, h: Int) {
+        val vd = virtualDisplay ?: return
         val dpi = scaledDpi()
-        st.setDefaultBufferSize(w, h)
-        val surface = Surface(st)
-        outputSurface = surface
+        if (w != bufferW || h != bufferH || dpi != bufferDpi) {
+            runCatching { vd.resize(w, h, dpi) }
+                .onFailure { Log.w(TAG, "Slot $slotIndex resize failed: ${it.message}") }
+            bufferW = w
+            bufferH = h
+            bufferDpi = dpi
+        }
+        updateTouchMatrix()
+    }
+
+    private fun createDisplay() {
+        releaseDisplay()
+        val surface = viewSurface ?: return
+        if (surfaceView.width <= 0 || surfaceView.height <= 0) return
+        val w = scaled(surfaceView.width)
+        val h = scaled(surfaceView.height)
+        val dpi = scaledDpi()
+        surfaceView.holder.setFixedSize(w, h)
 
         val baseFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             FLAG_SUPPORTS_TOUCH or
             FLAG_DESTROY_CONTENT_ON_REMOVAL
         val flags = if (Build.VERSION.SDK_INT >= 30) baseFlags or FLAG_TRUSTED else baseFlags
-        val target = if (suspended) null else surface
 
-        val vd = tryCreate(w, h, dpi, target, flags)
-            ?: if (flags != baseFlags) tryCreate(w, h, dpi, target, baseFlags) else null
+        val vd = tryCreate(w, h, dpi, surface, flags)
+            ?: if (flags != baseFlags) tryCreate(w, h, dpi, surface, baseFlags) else null
         if (vd == null) {
-            releaseDisplay()
-            onStatusChanged("PiP $slotIndex: không tạo được màn ảo")
+            onStatusChanged("Không tạo được màn ảo")
             return
         }
         virtualDisplay = vd
@@ -312,7 +307,24 @@ class EmbeddedAppHost(
         bufferDpi = dpi
         lastRotation = vd.display.rotation
         if (lockOrientation) lockDisplayRotation(vd.display.displayId)
-        updateViewportTransform()
+        updateTouchMatrix()
+    }
+
+    /** Nơi nhận hình tạm khi launcher bị che, để app trong khung không bị coi là tắt màn. */
+    private fun hiddenSurface(): Surface? {
+        hiddenReader?.let { return it.surface }
+        if (bufferW <= 0 || bufferH <= 0) return null
+        return runCatching {
+            val reader = ImageReader.newInstance(bufferW, bufferH, PixelFormat.RGBA_8888, 2)
+            reader.setOnImageAvailableListener({ r -> runCatching { r.acquireLatestImage()?.close() } }, handler)
+            hiddenReader = reader
+            reader.surface
+        }.getOrNull()
+    }
+
+    private fun closeHiddenReader() {
+        hiddenReader?.close()
+        hiddenReader = null
     }
 
     private fun tryCreate(w: Int, h: Int, dpi: Int, surface: Surface?, flags: Int): VirtualDisplay? =
@@ -327,9 +339,8 @@ class EmbeddedAppHost(
         handler.removeCallbacks(resizeRunnable)
         handler.removeCallbacks(launchRunnable)
         runCatching { virtualDisplay?.release() }
-        runCatching { outputSurface?.release() }
+        closeHiddenReader()
         virtualDisplay = null
-        outputSurface = null
         inputForwarder = null
         launchedPackage = null
         bufferW = 0
@@ -338,30 +349,14 @@ class EmbeddedAppHost(
         lastRotation = Surface.ROTATION_0
     }
 
-    /** Vừa khít buffer vào view (giữ tỉ lệ) và dựng ma trận đổi điểm chạm view -> logical. */
-    private fun updateViewportTransform() {
-        val vw = textureView.width.toFloat()
-        val vh = textureView.height.toFloat()
+    /** Ma trận đổi điểm chạm view -> logical. */
+    private fun updateTouchMatrix() {
+        val vw = surfaceView.width.toFloat()
+        val vh = surfaceView.height.toFloat()
         val bw = bufferW.toFloat()
         val bh = bufferH.toFloat()
         if (vw <= 0f || vh <= 0f || bw <= 0f || bh <= 0f) return
-
-        var sx = vw / bw
-        var sy = vh / bh
-        // Lệch vài pixel do làm tròn thì kéo khít; lệch nhiều (đang kéo) thì giữ tỉ lệ.
-        if (abs(sx / sy - 1f) > 0.02f) {
-            val fit = min(sx, sy)
-            sx = fit
-            sy = fit
-        }
-        val left = (vw - bw * sx) / 2f
-        val top = (vh - bh * sy) / 2f
-        contentMatrix.setScale(bw * sx / vw, bh * sy / vh)
-        contentMatrix.postTranslate(left, top)
-        textureView.setTransform(contentMatrix)
-
-        touchMatrix.setTranslate(-left, -top)
-        touchMatrix.postScale(1f / sx, 1f / sy)
+        touchMatrix.setScale(bw / vw, bh / vh)
         if (lastRotation == Surface.ROTATION_90 || lastRotation == Surface.ROTATION_270) {
             // logical = buffer đảo chiều, hệ thống đặt giữa và thêm viền đen
             val s = min(bw / bh, bh / bw)
@@ -394,16 +389,16 @@ class EmbeddedAppHost(
         val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val loc = IntArray(2)
-        textureView.getLocationOnScreen(loc)
+        surfaceView.getLocationOnScreen(loc)
         val options = ActivityOptions.makeBasic()
         options.launchBounds = Rect(
             loc[0], loc[1],
-            loc[0] + textureView.width.coerceAtLeast(600),
-            loc[1] + textureView.height.coerceAtLeast(450)
+            loc[0] + surfaceView.width.coerceAtLeast(600),
+            loc[1] + surfaceView.height.coerceAtLeast(450)
         )
         val opened = runCatching { context.startActivity(intent, options.toBundle()) }.isSuccess ||
             runCatching { context.startActivity(intent) }.isSuccess
-        if (opened) onStatusChanged("Bản Standard: ứng dụng mở ngoài khung")
+        if (opened) onStatusChanged("Ứng dụng đang mở ngoài khung")
         return opened
     }
 

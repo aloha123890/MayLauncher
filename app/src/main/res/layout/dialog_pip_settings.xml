@@ -14,25 +14,17 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Cài đặt Đa khung PiP (1 ~ 3 PiP)"
+            android:text="Bố cục khung"
             android:textColor="@color/text_primary"
             android:textSize="22sp"
             android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="Chọn số lượng khung PiP, tỷ lệ màn hình và ứng dụng mặc định cho từng khung"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
 
         <!-- 1. Layout Mode Selection -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="1. Bố cục màn hình"
+            android:text="Bố cục"
             android:textColor="@color/accent_cyan"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -49,7 +41,7 @@
                 android:id="@+id/rbMode1PipWidget"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="1 PiP + Cột Widget (Đồng hồ, GPS, Nhạc)"
+                android:text="1 khung + tiện ích"
                 android:textColor="@color/text_primary"
                 android:textSize="14sp" />
 
@@ -57,7 +49,7 @@
                 android:id="@+id/rbMode2PipFull"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="2 PiP chia đôi ngang (Ẩn Widget — tối đa không gian)"
+                android:text="2 khung"
                 android:textColor="@color/text_primary"
                 android:textSize="14sp" />
 
@@ -65,7 +57,7 @@
                 android:id="@+id/rbMode2PipWidget"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="2 PiP + Cột Widget (2 app song song + đồng hồ/nhạc)"
+                android:text="2 khung + tiện ích"
                 android:textColor="@color/text_primary"
                 android:textSize="14sp" />
 
@@ -73,7 +65,7 @@
                 android:id="@+id/rbMode3PipStacked"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="3 PiP — 1 Lớn bên trái + 2 Xếp dọc bên phải"
+                android:text="3 khung: 1 lớn, 2 nhỏ"
                 android:textColor="@color/text_primary"
                 android:textSize="14sp" />
 
@@ -81,7 +73,7 @@
                 android:id="@+id/rbMode3PipColumns"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="3 PiP — 3 Cột ngang bằng nhau"
+                android:text="3 khung: 3 cột"
                 android:textColor="@color/text_primary"
                 android:textSize="14sp" />
         </RadioGroup>
@@ -98,7 +90,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="2. Tỷ lệ chiều rộng PiP 1 (áp dụng chế độ 2 PiP &amp; 3 PiP Lớn+Nhỏ)"
+                android:text="Tỷ lệ khung đầu"
                 android:textColor="@color/accent_cyan"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -129,7 +121,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
-            android:text="3. Gán ứng dụng &amp; DPI riêng từng khung PiP"
+            android:text="Ứng dụng"
             android:textColor="@color/accent_cyan"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -153,7 +145,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Khung PiP 1 (Chính)"
+                    android:text="Khung 1"
                     android:textColor="@color/accent_cyan"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -179,7 +171,7 @@
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
-                app:backgroundTint="#2BFFFFFF"
+                app:backgroundTint="@color/btn_neutral"
                 app:cornerRadius="10dp" />
 
             <com.google.android.material.button.MaterialButton
@@ -189,7 +181,7 @@
                 android:layout_marginEnd="6dp"
                 android:text="Chọn App"
                 android:textAllCaps="false"
-                android:textColor="@color/bg_root"
+                android:textColor="@color/on_accent"
                 android:textSize="12sp"
                 app:backgroundTint="@color/accent_cyan"
                 app:cornerRadius="10dp" />
@@ -225,7 +217,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Khung PiP 2"
+                    android:text="Khung 2"
                     android:textColor="@color/accent_green"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -251,7 +243,7 @@
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
-                app:backgroundTint="#2BFFFFFF"
+                app:backgroundTint="@color/btn_neutral"
                 app:cornerRadius="10dp" />
 
             <com.google.android.material.button.MaterialButton
@@ -261,7 +253,7 @@
                 android:layout_marginEnd="6dp"
                 android:text="Chọn App"
                 android:textAllCaps="false"
-                android:textColor="@color/bg_root"
+                android:textColor="@color/on_accent"
                 android:textSize="12sp"
                 app:backgroundTint="@color/accent_cyan"
                 app:cornerRadius="10dp" />
@@ -297,7 +289,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Khung PiP 3"
+                    android:text="Khung 3"
                     android:textColor="@color/accent_amber"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -323,7 +315,7 @@
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
-                app:backgroundTint="#2BFFFFFF"
+                app:backgroundTint="@color/btn_neutral"
                 app:cornerRadius="10dp" />
 
             <com.google.android.material.button.MaterialButton
@@ -333,7 +325,7 @@
                 android:layout_marginEnd="6dp"
                 android:text="Chọn App"
                 android:textAllCaps="false"
-                android:textColor="@color/bg_root"
+                android:textColor="@color/on_accent"
                 android:textSize="12sp"
                 app:backgroundTint="@color/accent_cyan"
                 app:cornerRadius="10dp" />
@@ -368,7 +360,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:checked="true"
-            android:text="Tự động mở lại các ứng dụng PiP khi khởi động Launcher"
+            android:text="Mở lại ứng dụng khi khởi động"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
@@ -399,16 +391,16 @@
                 android:text="Đóng"
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary"
-                app:backgroundTint="#33FFFFFF"
+                app:backgroundTint="@color/btn_neutral"
                 app:cornerRadius="12dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnApplyPipSettings"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:text="Áp dụng &amp; Khởi chạy PiP"
+                android:text="Áp dụng"
                 android:textAllCaps="false"
-                android:textColor="@color/bg_root"
+                android:textColor="@color/on_accent"
                 app:backgroundTint="@color/accent_cyan"
                 app:cornerRadius="12dp" />
         </LinearLayout>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.MayLauncher" parent="Theme.MaterialComponents.NoActionBar">
+    <style name="Theme.MayLauncher" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">@color/accent_cyan</item>
         <item name="colorPrimaryVariant">@color/accent_blue</item>
         <item name="colorOnPrimary">@color/bg_root</item>

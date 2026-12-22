@@ -3,11 +3,9 @@
     <string name="app_name">May Launcher</string>
     <string name="media_service_label">May Launcher Media Bridge</string>
     <string name="no_media_playing">Chưa phát nhạc</string>
-    <string name="no_media_subtitle">Mở Spotify, YouTube Music hoặc Zing MP3</string>
-    <string name="pip_empty_title">Khung PiP — Chạy ứng dụng trực tiếp</string>
-    <string name="pip_empty_subtitle">Chọn ứng dụng bên dưới hoặc giữ lâu biểu tượng trong Kho Ứng Dụng để ghim vào khung</string>
+    <string name="no_media_subtitle"></string>
     <string name="grant_media_access">Bật quyền đọc nhạc</string>
     <string name="all_apps">Tất cả ứng dụng</string>
-    <string name="settings_title">Cài đặt May Launcher</string>
-    <string name="check_ota">Kiểm tra cập nhật OTA</string>
+    <string name="settings_title">Cài đặt</string>
+    <string name="check_ota">Kiểm tra cập nhật</string>
 </resources>

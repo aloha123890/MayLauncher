@@ -1,6 +1,7 @@
 package vn.maylauncher.car
 
 import android.app.Application
+import androidx.appcompat.app.AppCompatDelegate
 import vn.maylauncher.car.core.CrashHandler
 import vn.maylauncher.car.core.LauncherPrefs
 import vn.maylauncher.car.license.LicenseManager
@@ -15,6 +16,13 @@ class MayLauncherApp : Application() {
         super.onCreate()
         CrashHandler.install(this)
         prefs = LauncherPrefs(this)
+        applyTheme()
         licenseManager = LicenseManager(this)
+    }
+
+    fun applyTheme() {
+        AppCompatDelegate.setDefaultNightMode(
+            if (prefs.lightTheme) AppCompatDelegate.MODE_NIGHT_NO else AppCompatDelegate.MODE_NIGHT_YES
+        )
     }
 }
