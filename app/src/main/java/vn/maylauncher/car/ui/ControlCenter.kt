@@ -493,7 +493,7 @@ class ControlCenter(
             list.addView(message("Máy không có Bluetooth"))
             return
         }
-        if (runCatching { bluetooth.isEnabled }.getOrDefault(false).not()) {
+        if (runCatching { bluetooth?.isEnabled == true }.getOrDefault(false).not()) {
             option(list, "Bluetooth đang tắt", "Chạm để bật", false, R.drawable.ic_bluetooth, 0.4f) {
                 toggleBluetooth()
                 handler.postDelayed({ if (page == Page.BLUETOOTH) btPicker.start() }, 2500L)
